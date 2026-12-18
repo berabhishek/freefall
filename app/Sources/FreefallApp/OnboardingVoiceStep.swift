@@ -21,10 +21,10 @@ extension OnboardingView {
                 } else {
                     OBKeycap(text: state.companion.talk.display)
                 }
-                Text("to talk. Press again to send.").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
+                Text("to talk. Pause to send.").font(.system(.title3, weight: .semibold)).foregroundStyle(OB.ink)
             }
             .accessibilityElement(children: .ignore)
-            .obLabel("Press \(state.companion.talk.words) to talk, in any app. Press again to send. Change it in Settings > Shortcuts.")
+            .obLabel("Press \(state.companion.talk.words) to talk, in any app. Pause to send. Change it in Settings > Shortcuts.")
 
             speechModelList
 

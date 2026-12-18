@@ -5,11 +5,12 @@ import SwiftUI
 /// Settings: 700 x 520, sidebar + grouped forms.
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
-        case general = "General", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
+        case general = "General", appearance = "Appearance", voice = "Voice", models = "Models", safety = "Safety", shortcuts = "Shortcuts", privacy = "Privacy", about = "About"
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
             case .general: return ("gearshape.fill", .gray)
+            case .appearance: return ("paintbrush.fill", P.sky)
             case .voice: return ("mic.fill", P.canopy)
             case .models: return ("cpu", P.sky)
             case .safety: return ("shield.fill", P.hold)
@@ -47,6 +48,7 @@ struct SettingsView: View {
             Group {
                 switch pane ?? .general {
                 case .general: general
+                case .appearance: appearance
                 case .models: models
                 case .safety: safety
                 case .privacy: privacy
@@ -126,6 +128,31 @@ struct SettingsView: View {
                 LabeledContent("Onboarding") {
                     Button("Run onboarding again") { state.runOnboarding() }
                         .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
+                }
+            }
+        }
+    }
+
+    var appearance: some View {
+        paneForm {
+            Section(header: FormHeader("Pointer")) {
+                Toggle(isOn: $state.pinTextToPointer) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep text beside the pointer")
+                        Text("Keep the latest transcript or reply visible even when the command box or buddy is hidden. Press Esc to clear it.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                dismissShortcut
+                Text("The extra key still works in the active app.").font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Command box")) {
+                Toggle(isOn: $state.minimalView) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Minimal View")
+                        Text("Show only the text input and microphone in the command window.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
                 }
             }
         }
@@ -279,7 +306,7 @@ struct SettingsView: View {
             }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
-                Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+                Text("Off: the buddy, pills and command window are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
             }
             memorySection
             appNotesSection
@@ -328,7 +355,7 @@ struct SettingsView: View {
 
     @ViewBuilder var talkShortcut: some View {
         LabeledContent("Toggle listening") {
-            ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
+            ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open, state.dismissPointerShortcut],
                              clearable: false) { s in
                 if let s { state.companion.talk = s }
             }
@@ -339,20 +366,30 @@ struct SettingsView: View {
         }
     }
 
+    private var dismissShortcut: some View {
+        LabeledContent("Also dismiss pointer text with") {
+            ShortcutRecorder(current: state.dismissPointerShortcut,
+                             others: [state.companion.talk, state.companion.stop, state.companion.open],
+                             clearable: true, passThrough: true) { state.dismissPointerShortcut = $0 }
+        }
+    }
+
     var shortcuts: some View {
         paneForm {
             Section(header: FormHeader("Keys")) {
                 talkShortcut
                 LabeledContent("Open the command box") {
-                    ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
+                    ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop, state.dismissPointerShortcut],
                                      clearable: true) { s in
                         state.companion.open = s
                     }
                 }
                 if let note = state.openShortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
+                LabeledContent("Dismiss pointer text") { Keycap(text: "Esc") }
+                dismissShortcut
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
                 LabeledContent("Also stop with") {
-                    ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open],
+                    ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open, state.dismissPointerShortcut],
                                      clearable: true) { s in
                         state.companion.stop = s
                     }
@@ -370,7 +407,24 @@ struct SettingsView: View {
         paneForm {
             Section(header: FormHeader("Listening")) {
                 talkShortcut
-                Text("Click Change, then press a function key or a combination with Control, Option or Command. Press once to start listening. Press again to stop and send.")
+                Stepper(value: $state.companion.pauseSeconds, in: CompanionSettings.pauseRange, step: 0.5) {
+                    LabeledContent("Pause before sending", value: String(format: "%.1f s", state.companion.pauseSeconds))
+                }
+                Text("Press the shortcut once to start listening. Pause after each request to send it, or press again to send immediately and stop listening. Increase the pause if Freefall cuts you off.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
+            Section(header: FormHeader("Live")) {
+                Picker("Live provider", selection: Binding(get: { state.liveChoice ?? "" },
+                        set: { state.chooseLiveProvider($0.isEmpty ? nil : $0) })) {
+                    Text("Automatic").tag("")
+                    Text("OpenAI Realtime").tag(LiveProviders.openAI)
+                    Text("Gemini Live").tag(LiveProviders.appDefault)
+                    if let choice = state.liveChoice, ![LiveProviders.openAI, LiveProviders.appDefault].contains(choice) {
+                        Text(choice).tag(choice)
+                    }
+                }
+                .disabled(state.live)
+                Text("Live streams your microphone and screen to \(state.liveProvider). Save the provider’s API key in Settings > Models.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Microphone")) {
