@@ -174,6 +174,7 @@ public final class ClientSession {
     /// held, or Live on). The app owns the microphone, so it answers; nil
     /// counts Live alone. Read on the main thread, where brain events land.
     public var microphoneOpen: (() -> Bool)?
+    public var onTalkCancelled: (() -> Void)?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
@@ -1370,6 +1371,8 @@ public final class ClientSession {
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            onTalkCancelled?()
+            talk.begin(keeping: false)
             voice.flush()
             escapePressed()
         }

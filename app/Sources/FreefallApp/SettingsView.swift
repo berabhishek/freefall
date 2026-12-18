@@ -327,7 +327,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder var talkShortcut: some View {
-        LabeledContent("Push to talk (hold)") {
+        LabeledContent("Toggle listening") {
             ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
                              clearable: false) { s in
                 if let s { state.companion.talk = s }
@@ -370,7 +370,7 @@ struct SettingsView: View {
         paneForm {
             Section(header: FormHeader("Listening")) {
                 talkShortcut
-                Text("Click Change, then press a function key or a combination with Control, Option or Command. Hold the shortcut to talk and release to send.")
+                Text("Click Change, then press a function key or a combination with Control, Option or Command. Press once to start listening. Press again to stop and send.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Microphone")) {

@@ -162,7 +162,7 @@ struct PopoverView: View {
 
     var askField: some View {
         HStack(spacing: 8) {
-            Button { state.listening ? state.stopListening() : state.startListening() } label: {
+            Button { state.toggleListening() } label: {
                 ZStack {
                     Circle().fill(state.listening ? P.canopy : Color.clear)
                     Circle().stroke(state.listening ? Color.clear : P.canopy, lineWidth: 1.2)
@@ -173,7 +173,7 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(state.companion.talk.display)")
+            .help("Press \(state.companion.talk.display) to start or stop listening")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -192,15 +192,15 @@ struct PopoverView: View {
     /// shortcut that already existed), plus the instant commands.
     var talkHint: some View {
         HStack(spacing: 6) {
-            Text("Hold").font(T.caption).foregroundStyle(P.ink2)
+            Text("Press").font(T.caption).foregroundStyle(P.ink2)
             Keycap(text: state.companion.talk.display)
-            Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
+            Text(state.listening ? "to stop and send" : "to start listening").font(T.caption).foregroundStyle(P.ink2)
             Spacer(minLength: 4)
             Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
                 .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
+        .accessibilityLabel("Press \(state.companion.talk.words) to start or stop listening")
     }
 
     /// Under the talk hint: the shortcut was changed for this Mac, or the

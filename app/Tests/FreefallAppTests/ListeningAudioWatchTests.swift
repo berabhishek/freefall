@@ -347,3 +347,38 @@ private func runOverlayErrorReset(_ state: AppState) {
     #expect(state.overlay.model.state == .waiting && state.overlay.model.confirm != nil)
     state.endLive(notify: false)
 }
+
+@MainActor
+@Test func talkShortcutTogglesOnlyOnDistinctPresses() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    for cycle in 1...2 {
+        state.talkKeyDown()
+        state.talkKeyDown()
+        state.talkKeyUp()
+        #expect(state.listening && mic.starts == cycle)
+        state.talkKeyDown()
+        state.talkKeyDown()
+        state.talkKeyUp()
+        #expect(!state.listening && mic.stops == cycle)
+        #expect(state.overlay.model.state == .thinking)
+    }
+}
+
+@MainActor
+@Test func talkShortcutCancelsWhenSessionStops() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    state.wire(session)
+    state.talkKeyDown()
+    state.talkKeyUp()
+    session.userStop()
+    #expect(!state.listening && mic.stops == 1)
+    #expect(state.overlay.model.state != .thinking)
+    state.talkKeyDown()
+    state.talkKeyUp()
+    state.status = .off  // avoid scheduling a reconnect in this test
+    session.events.disconnected("Test disconnect")
+    #expect(!state.listening && mic.stops == 2)
+}

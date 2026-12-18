@@ -280,7 +280,7 @@ final class AppState: ObservableObject {
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
-    static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
+    static let testReplyText = "Hi, I'm Freefall. Press the talk shortcut to start, then press it again to send."
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
@@ -299,6 +299,7 @@ final class AppState: ObservableObject {
         didSet {
             companion.save(to: defaults)
             if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+                talkKeyHeld = false
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
@@ -335,6 +336,7 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    private var talkKeyHeld = false
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -900,6 +902,7 @@ final class AppState: ObservableObject {
     }
 
     func failPending(_ why: String) {
+        cancelListening()
         pendingText.removeAll()
         if firstLook {
             firstLookState = .failed(why)
@@ -1030,6 +1033,10 @@ final class AppState: ObservableObject {
             self?.showAnswer(text)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.onTalkCancelled = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.cancelListening()
+        }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
@@ -1198,6 +1205,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        cancelListening()
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }
@@ -1364,7 +1372,20 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .idle)
     }
 
-    /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
+    // One toggle per physical press, even when macOS repeats key-down.
+    func talkKeyDown() {
+        guard !talkKeyHeld else { return }
+        talkKeyHeld = true
+        toggleListening()
+    }
+
+    func talkKeyUp() { talkKeyHeld = false }
+
+    func toggleListening() {
+        if listening { stopListening() } else { startListening() }
+    }
+
+    /// In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
@@ -1389,11 +1410,23 @@ final class AppState: ObservableObject {
         }
     }
 
-    func stopListening() {
-        guard listening, !live else { return }
+    private func closeTalkMicrophone() {
         mic.stop()
         endAudioCapture()
         listening = false
+        overlay.model.setMicLevel(0)
+    }
+
+    // Stop and connection failures must not submit a partial recording.
+    private func cancelListening() {
+        guard listening else { return }
+        closeTalkMicrophone()
+        overlay.model.set(state: .idle)
+    }
+
+    func stopListening() {
+        guard listening, !live else { return }
+        closeTalkMicrophone()
         session?.endAudio()
         overlay.model.set(state: .thinking)
     }
