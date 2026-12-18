@@ -57,18 +57,28 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
-            .safeAreaInset(edge: .top, spacing: 0) {
-                Text((pane ?? .general).rawValue).font(T.title).foregroundStyle(P.ink)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.top, 14)
-            }
+            // Keep the window name out of the split view's detail toolbar.
+            .navigationTitle("")
         }
         .tint(P.canopy)
         .frame(width: 700, height: 520)
     }
 
-    var general: some View {
+    // A safe-area inset stays pinned while the grouped form scrolls underneath.
+    // Put the heading in the same scroll view as the controls on every pane.
+    private func paneForm<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         Form {
+            Text((pane ?? .general).rawValue)
+                .font(T.title).foregroundStyle(P.ink)
+                .accessibilityAddTraits(.isHeader)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            content()
+        }
+    }
+
+    var general: some View {
+        paneForm {
             Section(header: FormHeader("Behaviour")) {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
@@ -208,7 +218,7 @@ struct SettingsView: View {
     @ViewState var keyAccount = "OPENAI_API_KEY"
 
     var models: some View {
-        Form {
+        paneForm {
             brainSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
@@ -238,10 +248,10 @@ struct SettingsView: View {
         }
     }
 
-    var safety: some View { Form { safetySection } }
+    var safety: some View { paneForm { safetySection } }
 
     var privacy: some View {
-        Form {
+        paneForm {
             Section(header: FormHeader("What leaves your Mac")) {
                 Picker("Share", selection: $state.captureMode) {
                     Text("Whole screen").tag(CaptureMode.screen)
@@ -330,7 +340,7 @@ struct SettingsView: View {
     }
 
     var shortcuts: some View {
-        Form {
+        paneForm {
             Section(header: FormHeader("Keys")) {
                 talkShortcut
                 LabeledContent("Open the command box") {
@@ -357,7 +367,7 @@ struct SettingsView: View {
     @ViewState var microphoneList: [AudioInputDevice] = []
 
     var voice: some View {
-        Form {
+        paneForm {
             Section(header: FormHeader("Listening")) {
                 talkShortcut
                 Text("Click Change, then press a function key or a combination with Control, Option or Command. Hold the shortcut to talk and release to send.")
@@ -559,7 +569,7 @@ struct SettingsView: View {
     }
 
     var about: some View {
-        Form {
+        paneForm {
             Section {
                 HStack(spacing: 12) {
                     DropMark(size: 36)
