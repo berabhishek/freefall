@@ -228,7 +228,7 @@ struct PillContent: View {
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
             } else if model.state != .idle && !model.labelText.isEmpty {
-                LabelPill(state: model.state, text: model.labelText, time: time, onStop: { model.onStop?() })
+                LabelPill(state: model.state, text: model.labelText, time: time, onStop: { (model.onStop ?? model.sessionStop)?() })
             }
         }
         .animation(Theme.Motion.snappy, value: model.state)
@@ -295,7 +295,7 @@ public final class OverlayController {
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
             let b = CGDisplayBounds(id)
-            let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
+            let host = FirstClickHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size))
             p.contentView = host
             p.orderFrontRegardless()
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)

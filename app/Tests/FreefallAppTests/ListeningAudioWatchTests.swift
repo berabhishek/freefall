@@ -97,6 +97,20 @@ private func watchState(_ mic: FakeMic) -> AppState {
 
 // MARK: - Push to talk
 
+@MainActor @Test func pointerStopCancelsCaptureWithoutAConnectedSession() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.startListening()
+    #expect(state.listening)
+    state.session = nil
+    state.pendingText = ["queued"]
+    let stop = try #require(state.overlay.model.onStop)
+    stop()
+    #expect(!state.listening && mic.stops == 1)
+    #expect(state.pendingText.isEmpty)
+    #expect(state.overlay.model.state == .idle)
+}
+
 @MainActor @Test func pushToTalkWarnsWhenNoPCMArrivesAndClearsOnRecovery() {
     let mic = FakeMic()
     let state = watchState(mic)

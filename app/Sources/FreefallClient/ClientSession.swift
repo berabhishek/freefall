@@ -313,7 +313,7 @@ public final class ClientSession {
             events.log("input tap off for this session")
         }
         connection.connect()
-        overlay?.model.onStop = { [weak self] in self?.userStop() }
+        overlay?.model.sessionStop = { [weak self] in self?.userStop() }
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))

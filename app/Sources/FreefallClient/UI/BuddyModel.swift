@@ -108,7 +108,9 @@ public final class BuddyModel: ObservableObject {
     public var followPointer = true
     /// Global frame of the visible pill (for click routing), set by the view.
     public var pillRect: CGRect?
+    /// The app can also cancel work queued before the session connected.
     public var onStop: (() -> Void)?
+    var sessionStop: (() -> Void)?
     public var onConfirm: ((String, Bool) -> Void)?
 
     var flight: Flight?
@@ -328,6 +330,17 @@ public final class BuddyModel: ObservableObject {
 
     // MARK: - Frame step
 
+    // Leave a path from the resting pointer to Stop. Only the actual pill
+    // receives clicks, so apps underneath remain usable on the way there.
+    private func approachingPill(_ pointer: CGPoint) -> Bool {
+        guard visible, state != .idle, !labelText.isEmpty, let pill = pillRect else { return false }
+        let rest = CGPoint(x: pose.tip.x - Theme.Buddy.restOffset.width,
+                           y: pose.tip.y - Theme.Buddy.restOffset.height)
+        let reach = pill.insetBy(dx: -12, dy: -10)
+        return reach.contains(pointer) || (pointer.y >= rest.y + 4 && pointer.y < pill.minY
+            && pointer.x >= min(rest.x - 12, reach.minX) && pointer.x <= reach.maxX)
+    }
+
     public func advance(pointer: CGPoint, now t: Double = BuddyModel.now) {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
@@ -360,6 +373,8 @@ public final class BuddyModel: ObservableObject {
                 p.scale = 1
                 if flightRipples { clickRipple(at: f.end) }
             }
+        } else if followPointer && approachingPill(pointer) {
+            velocity = .zero
         } else if followPointer && state != .working && state != .waiting && !(holdUntil.map { t < $0 } ?? false) {
             // Critically-damped-ish spring toward pointer + rest offset.
             let target = CGPoint(x: pointer.x + Theme.Buddy.restOffset.width, y: pointer.y + Theme.Buddy.restOffset.height)
