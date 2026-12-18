@@ -49,3 +49,32 @@ import Testing
     #expect(state.brainBaseURL(vendor: "openai") == original)
     #expect(changes == 2)
 }
+
+@MainActor
+@Test func azureEndpointAndDeploymentAreSavedSeparately() {
+    let state = onboardingState()
+    state.applyBrainSettings = {}
+    state.setAzureBaseURL("https://my-resource.openai.azure.com/")
+    state.chooseModel("Azure")
+    state.model = "my-vision-deployment"
+    state.chooseModel("OpenAI")
+    state.chooseModel("Azure")
+    #expect(state.model == "my-vision-deployment")
+    let restored = AppState(store: state.defaults)
+    let base = "https://my-resource.openai.azure.com/openai/v1"
+    #expect(restored.azureBaseURL == base)
+    #expect(restored.model == "my-vision-deployment")
+    #expect(restored.openAIBaseURL == state.openAIBaseURL)
+    guard case .send(let request, true) = KeyCheck.plan(provider: "Azure", key: "test", baseURL: base)
+    else { Issue.record("Expected Azure key check"); return }
+    #expect(request.url?.absoluteString == base + "/models")
+    #expect(request.value(forHTTPHeaderField: "api-key") == "test")
+    #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+    #expect(KeyCheck.plan(provider: "Azure", key: "test") == .saveUnchecked)
+    restored.setAzureBaseURL("https://resource.example/openai/deployments/vision")
+    #expect(restored.azureBaseURL == base)
+    let recipients = Disclosure.recipients(provider: "Azure", liveProvider: nil, openAIKey: false,
+                                           baseURL: { restored.brainBaseURL(vendor: $0) })
+    #expect(recipients.contains("Microsoft Azure"))
+    #expect(recipients.contains("the Azure endpoint at my-resource.openai.azure.com"))
+}

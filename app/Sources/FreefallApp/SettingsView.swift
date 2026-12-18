@@ -122,6 +122,7 @@ struct SettingsView: View {
             startupSection
             safetySection
             brainSection
+            providerSection
             Section(header: FormHeader("Setup")) {
                 LabeledContent("Onboarding") {
                     Button("Run onboarding again") { state.runOnboarding() }
@@ -181,19 +182,30 @@ struct SettingsView: View {
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
             }
-            LabeledContent("Provider and model") {
-                HStack {
-                    Picker("", selection: Binding(get: { state.provider }, set: { name in
-                        state.provider = name
-                        state.model = ModelChoice.preselectedModel(provider: name)
-                        state.brainSettingsChanged()
-                    })) {
-                        ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
-                    }.labelsHidden().frame(width: 110)
-                    TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
-                        .onSubmit { state.brainSettingsChanged() }
+        }
+    }
+
+    @ViewBuilder private var providerSection: some View {
+        Section(header: FormHeader("Provider")) {
+            Picker("Provider", selection: Binding(get: { state.provider }, set: { name in
+                state.chooseModel(name)
+            })) {
+                ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+            }
+            if state.provider == "Azure" {
+                azureProfilesSection
+            } else {
+                if state.provider == "OpenAI" {
+                    OpenAIEndpointField(state: state).id(state.openAIBaseURL)
+                }
+                TextField("Model", text: $state.model).font(T.mono)
+                    .onSubmit { state.brainSettingsChanged() }
+                if let account = BrainLaunch.provider(named: state.provider).keyAccount {
+                    ProviderKeyField(state: state, account: account).id(account)
                 }
             }
+        }
+        Section {
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
         }
@@ -214,36 +226,63 @@ struct SettingsView: View {
         }
     }
 
-    @ViewState var keyDraft = KeychainDraft()
     @ViewState var keyAccount = "OPENAI_API_KEY"
+    @ViewState private var addingAzureProfile = false
+    @ViewState private var azureRemoval: AzureProfile?
+    @ViewState private var azureRemovalFailed = false
+
+    private var azureProfilesSection: some View {
+        Group {
+            Picker("Configuration", selection: Binding(get: { state.activeAzureProfileID }, set: { id in
+                azureRemovalFailed = false
+                state.selectAzureProfile(id)
+            })) {
+                ForEach(state.azureProfiles) { profile in Text(profile.name).tag(profile.id) }
+            }
+            AzureProfileEditor(state: state, profile: state.activeAzureProfile)
+                .id(state.activeAzureProfile)
+            HStack {
+                Button("Add configuration") { addingAzureProfile = true }
+                Spacer()
+                Button("Remove", role: .destructive) { azureRemoval = state.activeAzureProfile }
+                    .disabled(state.azureProfiles.count <= 1)
+            }
+            if azureRemovalFailed { Text("Could not remove this configuration’s key from Keychain.").foregroundStyle(.red) }
+        }
+        .sheet(isPresented: $addingAzureProfile) {
+            AzureProfileEditor(state: state, profile: nil)
+        }
+        .confirmationDialog("Remove Azure configuration?", isPresented: Binding(
+            get: { azureRemoval != nil }, set: { if !$0 { azureRemoval = nil } }), titleVisibility: .visible,
+                            presenting: azureRemoval) { profile in
+            Button("Remove \(profile.name) and its key", role: .destructive) {
+                azureRemovalFailed = !state.removeAzureProfile(profile.id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { profile in
+            Text("This deletes the \(profile.name) configuration and its API key from Freefall.")
+        }
+    }
 
     var models: some View {
         paneForm {
+            providerSection
             brainSection
-            Section(header: FormHeader("API keys")) {
+            Section(header: FormHeader("Manage API keys")) {
                 Picker("Key", selection: $keyAccount) {
-                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
+                    ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono).tag($0) }
                 }
-                .onChange(of: keyAccount) { _, _ in
-                    keyDraft = KeychainDraft()
+                .onChange(of: state.provider, initial: true) { _, name in
+                    keyAccount = BrainLaunch.provider(named: name).keyAccount ?? "OPENAI_API_KEY"
                 }
-                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
-                    LabeledContent("Saved in Keychain") {
-                        Button("Replace") { keyDraft.beginReplacement() }
-                    }
+                if keyAccount == AzureProfile.keyEnvironment {
+                    Text("Key for \(state.activeAzureProfile.name)").font(T.callout).foregroundStyle(P.ink2)
+                }
+                if keyAccount == BrainLaunch.provider(named: state.provider).keyAccount {
+                    Text("Edit this key in the provider settings above.").font(T.callout).foregroundStyle(P.ink2)
                 } else {
-                    HStack {
-                        SecureField("Paste the key", text: $keyDraft.value)
-                        Button("Save") {
-                            if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
-                                state.keySaved(account: keyAccount)
-                            }
-                        }.disabled(!keyDraft.canSave)
-                    }
+                    ProviderKeyField(state: state, account: keyAccount).id(state.keychainAccount(for: keyAccount))
                 }
-                if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
-                    .font(T.callout).foregroundStyle(P.ink2)
             }
         }
     }
@@ -587,5 +626,59 @@ struct SettingsView: View {
                 Text(DiagnosticReport.contents).font(T.callout).foregroundStyle(P.ink2)
             }
         }
+    }
+}
+
+private struct ProviderKeyField: View {
+    @ObservedObject var state: AppState
+    let account: String
+    @ViewState private var draft = KeychainDraft()
+    @ViewState private var saved: Bool?
+
+    var body: some View {
+        if saved == nil {
+            LabeledContent("API key", value: "Checking Keychain…")
+                .task {
+                    // A pending macOS password prompt can block even metadata queries.
+                    let physical = state.keychainAccount(for: account)
+                    let present = await Task.detached { KeychainStore.has(account: physical) }.value
+                    if !Task.isCancelled { saved = present }
+                }
+        } else if saved == true && !draft.replacing {
+            LabeledContent("API key") {
+                Text("Saved in Keychain").foregroundStyle(P.ink2)
+                Button("Replace") { draft.beginReplacement() }
+            }
+        } else {
+            HStack {
+                SecureField("API key", text: $draft.value, prompt: Text("Paste the key"))
+                if draft.replacing { Button("Cancel") { draft = KeychainDraft() } }
+                Button("Save") {
+                    if draft.save(using: { KeychainStore.save($0, account: state.keychainAccount(for: account)) }) {
+                        saved = true
+                        state.keySaved(account: account)
+                    }
+                }.disabled(!draft.canSave)
+            }
+        }
+        if draft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
+    }
+}
+
+private struct OpenAIEndpointField: View {
+    @ObservedObject var state: AppState
+    @ViewState private var draft: String?
+
+    var body: some View {
+        let saved = state.openAIBaseURL ?? ""
+        let value = (draft ?? saved).trimmingCharacters(in: .whitespacesAndNewlines)
+        HStack {
+            TextField("Endpoint URL", text: Binding(get: { draft ?? saved }, set: { draft = $0 }),
+                      prompt: Text(state.brainBaseURL(vendor: "openai") ?? "https://api.openai.com/v1"))
+            if value != saved {
+                Button("Apply") { state.setOpenAIBaseURL(value) }.disabled(!AppState.validEndpoint(value))
+            }
+        }
+        if !AppState.validEndpoint(value) { Text("Enter a valid HTTPS base URL.").foregroundStyle(.red) }
     }
 }
