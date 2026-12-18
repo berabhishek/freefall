@@ -78,3 +78,19 @@ import Testing
     #expect(recipients.contains("Microsoft Azure"))
     #expect(recipients.contains("the Azure endpoint at my-resource.openai.azure.com"))
 }
+
+@Test func localPlannerDisclosesOnlyActiveOpenAIEndpointAndRequiresNewConsent() {
+    func recipients(_ host: String, key: Bool) -> [String] {
+        Disclosure.recipients(provider: "Local", liveProvider: nil, openAIKey: key,
+                              baseURL: { $0 == "openai" ? "https://\(host)/v1" : nil })
+    }
+    let endpoint = "the OpenAI endpoint at first.example"
+    #expect(!recipients("first.example", key: false).contains(endpoint))
+    let active = recipients("first.example", key: true)
+    #expect(active.filter { $0 == endpoint }.count == 1)
+    #expect(active.filter { $0 == "OpenAI" }.count == 1)
+    var consent = Disclosure.Consent()
+    consent.accept(active)
+    #expect(consent.covers(active))
+    #expect(!consent.covers(recipients("second.example", key: true)))
+}
