@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import FreefallClient
 import FreefallCore
@@ -19,7 +20,11 @@ private final class FakeMic: MicrophoneStreaming {
         if let startError { throw startError }
     }
 
-    func stop() { stops += 1 }
+    var tail: Data?
+    func stop() {
+        stops += 1
+        if let tail { onChunk?(tail) }
+    }
 
     func emit(_ data: Data = Data([0, 0])) { onChunk?(data) }
 }
@@ -406,13 +411,19 @@ private func runOverlayErrorReset(_ state: AppState) {
     }
     for _ in 0..<200 { mic.emit(quiet) }
     state.stopListening()
-    #expect(connection.sentEvents == initial + 2)
+    #expect(connection.sentEvents == initial + 3)  // two submissions and one cancellation
     #expect(!state.listening && mic.stops == 1)
     state.startListening()
+    #expect(state.session?.stopped == false)
     mic.emit(voice)
-    state.stopListening()
-    #expect(connection.sentEvents == initial + 3)
-    #expect(state.overlay.model.state == .thinking)
+    mic.tail = voice
+    let frames = connection.sentFrames
+    state.pendingText = ["queued"]
+    state.talkKeyDown()
+    #expect(connection.sentFrames == frames)
+    #expect(connection.sentEvents == initial + 4)
+    #expect(state.session?.stopped == true && state.pendingText.isEmpty)
+    #expect(state.overlay.model.state == .idle)
 }
 
 @MainActor @Test func configuredPauseSendsOverBackgroundHumAndRearms() async throws {
@@ -441,7 +452,7 @@ private func runOverlayErrorReset(_ state: AppState) {
         #expect(state.overlay.model.state == .thinking)
     }
     state.stopListening()
-    #expect(connection.sentEvents == initial + 2)
+    #expect(connection.sentEvents == initial + 3)  // two submissions and one cancellation
 }
 
 @MainActor @Test func automaticLiveUsesOnlyAvailableOpenAIKeyAndRespectsExplicitChoice() {
@@ -476,4 +487,38 @@ private func runOverlayErrorReset(_ state: AppState) {
     state.setLive(true)
     #expect(state.live && state.liveDetail == "Starting")
     state.setLive(false)
+}
+
+@MainActor @Test func minimizeStopsAndTalkRestoresFloatingMic() throws {
+    _ = NSApplication.shared
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.onboarded = true
+    let delegate = AppDelegate(state: state)
+    delegate.openCommandBox()
+    let panel = try #require(delegate.commandPanel)
+    defer { panel.close() }
+    state.talkKeyDown()
+    state.talkKeyUp()
+    #expect(state.listening)
+    panel.miniaturize(nil)
+    #expect(!state.listening && mic.stops == 1)
+    #expect(state.session?.stopped == true)
+    state.talkKeyDown()
+    #expect(state.listening && mic.starts == 2)
+    #expect(delegate.commandPanel === panel)
+    #expect(!panel.isMiniaturized && panel.isVisible)
+    #expect(panel.level == .floating && !panel.hidesOnDeactivate)
+    #expect(panel.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary]))
+    state.stop()
+}
+
+@MainActor @Test func talkKeyAlsoStopsLiveImmediately() {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.setLive(true)
+    #expect(state.live)
+    state.talkKeyDown()
+    #expect(!state.live && !state.listening && mic.stops == 1)
+    #expect(state.session?.stopped == true)
 }

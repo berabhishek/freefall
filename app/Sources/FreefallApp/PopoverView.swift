@@ -164,14 +164,11 @@ struct PopoverView: View {
         }
     }
 
-    private var microphoneActive: Bool { state.listening || (state.minimalView && state.live) }
+    private var microphoneActive: Bool { state.listening || state.live }
 
     var askField: some View {
         HStack(spacing: 8) {
-            Button {
-                if state.minimalView && state.live { state.setLive(false) }
-                else { state.toggleListening() }
-            } label: {
+            Button(action: state.toggleListening) {
                 ZStack {
                     Circle().fill(microphoneActive ? P.canopy : Color.clear)
                     Circle().stroke(microphoneActive ? Color.clear : P.canopy, lineWidth: 1.2)
@@ -182,7 +179,7 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(microphoneActive ? "Stop listening" : "Talk")
-            .help(state.minimalView && state.live ? "Stop Live listening" : "Press \(state.companion.talk.display) to start or stop listening")
+            .help(state.live ? "Stop Live listening" : "Press \(state.companion.talk.display) to start or stop listening")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -203,7 +200,7 @@ struct PopoverView: View {
         HStack(spacing: 6) {
             Text("Press").font(T.caption).foregroundStyle(P.ink2)
             Keycap(text: state.companion.talk.display)
-            Text(state.listening ? "to stop listening" : "to start listening").font(T.caption).foregroundStyle(P.ink2)
+            Text(microphoneActive ? "to stop listening" : "to start listening").font(T.caption).foregroundStyle(P.ink2)
             Spacer(minLength: 4)
             Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
                 .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))

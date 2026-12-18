@@ -131,6 +131,11 @@ public final class ClientSession {
     public private(set) var sessionID: String?
     public private(set) var busy = false
     public private(set) var stopped = false
+    private var supportsStopAck = false
+    // A quick restart may resume capture before the old commands finish
+    // crossing the socket. Ignore those commands until the latest stop is acknowledged.
+    private var pendingStopID: String?
+    private var inputBlocked: Bool { stopped || pendingStopID != nil }
     private var planning = false
     private var takeoverPending = false
     var acceptsTakeover: Bool {
@@ -278,7 +283,7 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.stopped else { return }
+            guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.inputBlocked else { return }
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
@@ -929,10 +934,25 @@ public final class ClientSession {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
         guard mayTalk || env.type == EventType.sessionCreated else { return }
+        if inputBlocked {
+            switch env.type {
+            case EventType.labelUpdated:
+                if let pendingStopID, let label = try? env.payload(LabelUpdated.self),
+                   label.label == "Paused", label.stop_id == pendingStopID {
+                    self.pendingStopID = nil
+                }
+                return
+            case EventType.sessionCreated, EventType.taskUpdated, EventType.clockReport:
+                break  // keep the handshake and task history current
+            default:
+                return
+            }
+        }
         switch env.type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
             if let c = try? env.payload(SessionCreated.self), created(c) {
+                supportsStopAck = c.stop_ack == true
                 sessionID = c.session
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
@@ -980,7 +1000,7 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if !inputBlocked, t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
                 events.task(t)
             }
         case EventType.axQuery:
@@ -1389,8 +1409,7 @@ public final class ClientSession {
         case .ignore: return
         case .interrupt: halt(nack: .userInput)
         case .killAll:
-            halt(nack: .escape)
-            stopped = true
+            userStop()
             overlay?.model.set(state: .paused, text: "Stopped")
         }
     }
@@ -1404,20 +1423,23 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
+        generation = UUID()
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         insertPending = false
         if scope == .escape {
+            takeoverPending = false
+            live = nil
             speechGeneration = UUID()
             onTalkCancelled?()
             talk.cancel()
             voice.flush()
             escapePressed()
+            overlay?.model.set(state: .idle)
         }
         inFlight = nil
         busy = false
-        generation = UUID()
         let released = work.sync {
             simulation.releaseAll()
             return executor.releaseAll()
@@ -1425,7 +1447,12 @@ public final class ClientSession {
         guard let scope else { return }
         if interruptPlan || !ids.isEmpty || scope == .escape || !released.isEmpty {
             if scope == .userInput { takeoverPending = true }
-            send(EventType.inputNack, InputNack(scope: scope, cmdIDs: ids, released: released))
+            var nack = InputNack(scope: scope, cmdIDs: ids, released: released)
+            if scope == .escape && supportsStopAck {
+                pendingStopID = UUID().uuidString
+                nack.stop_id = pendingStopID
+            }
+            send(EventType.inputNack, nack)
             events.log("nack \(scope.rawValue) cmds=\(ids) released=\(released)")
         }
     }

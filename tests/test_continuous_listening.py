@@ -94,3 +94,22 @@ def test_two_clips_over_websocket_while_first_command_waits(monkeypatch):
             await until(ws, "task.updated", title="second request", state="done")
 
     asyncio.run(run())
+
+
+def test_escape_acknowledges_after_cancelling_work_and_discarding_partial_audio():
+    from test_server import client, send, until
+
+    async def run():
+        async with client() as (ws, session):
+            session.job = asyncio.create_task(asyncio.Event().wait())
+            session.transcribe = AsyncMock(side_effect=["queued"])
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x20" * 960)
+            await send(ws, "input.audio.end", clip_id="first")
+            await ws.send(HEADER.pack(2, 0, 2) + b"\x00\x20" * 960)
+            for stop_id in ("first", "again"):
+                await send(ws, "computer.input.nack", scope="escape", cmd_ids=[], released=[], stop_id=stop_id)
+                await until(ws, "computer.label.updated", label="Paused", stop_id=stop_id)
+                assert session.job.cancelled()
+                assert not session.audio and not session.spoken_requests and not session.recordings
+
+    asyncio.run(asyncio.wait_for(run(), 5))

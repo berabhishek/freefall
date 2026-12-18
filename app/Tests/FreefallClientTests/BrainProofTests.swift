@@ -160,3 +160,34 @@ import Testing
         #expect(note.contains("port 8765") && note.contains("Start the brain automatically"))
     }
 }
+
+extension BrainProofTests {
+    @MainActor @Test func rapidRestartDropsOldInstructionsUntilLatestStopAcknowledgement() throws {
+        let (s, sent) = session(owner: false)
+        defer { s.close() }
+        s.handle(Envelope(type: EventType.sessionCreated, ts: 0, data: ["session": "s", "stop_ack": true]))
+        var answers = [String]()
+        s.events.say = { answers.append($0) }
+        func stopAndRestart() throws -> String {
+            s.userStop()
+            let event = try #require(sent.value.last)
+            #expect(event.type == EventType.inputNack)
+            let nack = try event.payload(InputNack.self)
+            #expect(nack.scope == .escape)
+            s.resumeInput()
+            return try #require(nack.stop_id)
+        }
+        func acknowledge(_ id: String) {
+            s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Paused", "stop_id": .string(id)]))
+        }
+        let first = try stopAndRestart()
+        let second = try stopAndRestart()
+        acknowledge(first)
+        s.handle(commands)
+        s.handle(Envelope(type: EventType.say, ts: 0, data: ["text": "old"]))
+        #expect(!s.busy && s.queue.isEmpty && answers.isEmpty)
+        acknowledge(second)
+        s.handle(Envelope(type: EventType.say, ts: 0, data: ["text": "new"]))
+        #expect(answers == ["new"])
+    }
+}

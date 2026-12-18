@@ -449,7 +449,7 @@ struct SettingsView: View {
                 Stepper(value: $state.companion.pauseSeconds, in: CompanionSettings.pauseRange, step: 0.5) {
                     LabeledContent("Pause before sending", value: String(format: "%.1f s", state.companion.pauseSeconds))
                 }
-                Text("Press the shortcut once to start listening. Pause after each request to send it, or press again to send immediately and stop listening. Increase the pause if Freefall cuts you off.")
+                Text("Press the shortcut once to start listening. Pause to send each request. Press again or minimize Freefall to stop immediately and cancel current and queued requests. Increase the pause if Freefall cuts you off.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Live")) {

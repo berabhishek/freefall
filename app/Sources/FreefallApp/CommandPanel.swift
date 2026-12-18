@@ -7,6 +7,13 @@ final class CommandPanel: NSPanel {
     private var lastDown: (code: UInt16, time: TimeInterval)?
     private var held = Set<UInt16>()
 
+    var onMinimize: (() -> Void)?
+
+    override func miniaturize(_ sender: Any?) {
+        onMinimize?()
+        super.miniaturize(sender)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, let editor = firstResponder as? NSTextView, editor.isFieldEditor {
             if lastDown?.code == event.keyCode, lastDown?.time == event.timestamp { return }

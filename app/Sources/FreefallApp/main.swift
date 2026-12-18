@@ -25,6 +25,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.state = state
         self.quit = quit
         super.init()
+        microphoneObserver = state.$listening.combineLatest(state.$live)
+            .map { $0 || $1 }.removeDuplicates()
+            .sink { [weak self] active in
+                guard active, let self, self.state.onboarded else { return }
+                self.showCommandPanel(focus: false)
+            }
     }
 
     var statusItem: NSStatusItem?
@@ -35,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var pointerKeyMonitors: [Any] = []
     /// The primary window after onboarding.
     var commandPanel: NSPanel?
+    private var microphoneObserver: AnyCancellable?
     private var indicatorObserver: AnyCancellable?
     /// Built-in updates (design: src/freefall/update.py): nothing is asked until the user clicks
     /// "Check for Updates…" or turns on the daily check.
@@ -209,13 +216,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// when the window closes.
     private var panelWatch: [NSObjectProtocol] = []
 
+    func windowDidMiniaturize(_ notification: Notification) {
+        // A new press may have reopened the mic during the Dock animation.
+        guard let window = notification.object as? NSWindow, window === commandPanel,
+              state.listening || state.live else { return }
+        showCommandPanel(focus: false)
+    }
+
     /// Keep a real window available even when the menu bar is hidden.
-    func showCommandPanel() {
-        NSApp.activate(ignoringOtherApps: true)
+    func showCommandPanel(focus: Bool = true) {
+        // A global talk shortcut must leave the user's target app frontmost.
+        if focus { NSApp.activate(ignoringOtherApps: true) }
+        else if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        func present(_ panel: NSPanel) {
+            if focus { panel.makeKeyAndOrderFront(nil) }
+            else { panel.orderFrontRegardless() }
+        }
         if let p = commandPanel, p.isVisible || p.isMiniaturized {
             if p.isMiniaturized { p.deminiaturize(nil) }
             positionOnScreen(p)
-            p.makeKeyAndOrderFront(nil)
+            present(p)
             return
         }
         let screens = NSScreen.screens
@@ -228,10 +248,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.styleMask = [.titled, .closable, .miniaturizable]
         p.title = "Freefall"
         p.delegate = self
-        p.level = .normal
+        p.onMinimize = { [weak self] in self?.state.stop() }
+        p.level = .floating
+        p.canHide = false
         p.hidesOnDeactivate = false
         p.isReleasedWhenClosed = false
-        p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.setAccessibilityLabel("Freefall command box")
         p.setFrameOrigin(CommandBox.floatingOrigin(size: p.frame.size, visibleFrame: screen.visibleFrame))
         stopPanelWatch()
@@ -252,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             },
         ]
         commandPanel = p
-        p.makeKeyAndOrderFront(nil)
+        present(p)
     }
 
     func stopPanelWatch() {

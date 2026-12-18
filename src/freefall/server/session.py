@@ -496,6 +496,7 @@ class Session:
             "session.created",
             session=self.id,
             brain="freefall/0.2",
+            stop_ack=True,
             provider=self.cfg.provider,
             decider=self.cfg.decider,
             # The app names every company these send data to in its disclosure,
@@ -893,6 +894,10 @@ class Session:
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
+                    # Always acknowledge, even if the label was already Paused.
+                    stop_id = d.get("stop_id")
+                    if isinstance(stop_id, str) and 0 < len(stop_id) <= 64:
+                        await self.emit("computer.label.updated", label="Paused", stop_id=stop_id)
             case "routines.set":
                 if "routines" not in self.capabilities:
                     raise ValueError("routines unavailable")

@@ -1221,6 +1221,7 @@ final class AppState: ObservableObject {
         s.onTalkCancelled = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
             self.cancelListening()
+            self.endLive(notify: false)
         }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
@@ -1390,8 +1391,12 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        wantsLive = false
+        session?.userStop()  // Invalidate commands before microphone teardown.
+        // Capture may have started before a session was wired.
         cancelListening()
-        session?.userStop()
+        endLive(notify: false)
+        label = .idle
         cancelFirstLook("Stopped before it finished.")
     }
 
@@ -1553,7 +1558,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
-        if !on { wantsLive = false; endLive(notify: true); return }
+        if !on { stop(); return }
         liveDetail = nil
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
@@ -1590,8 +1595,8 @@ final class AppState: ObservableObject {
         live = false
         activeLiveProvider = nil
         liveDetail = nil
-        mic.stop()
         endAudioCapture()
+        mic.stop()
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
@@ -1607,7 +1612,7 @@ final class AppState: ObservableObject {
     func talkKeyUp() { talkKeyHeld = false }
 
     func toggleListening() {
-        if listening { stopListening() } else { startListening() }
+        if listening || live { stop() } else { startListening() }
     }
 
     /// In Live mode the mic is already open.
@@ -1636,8 +1641,9 @@ final class AppState: ObservableObject {
     }
 
     private func closeTalkMicrophone() {
-        mic.stop()
+        // Invalidate callbacks before stop() flushes the driver's last PCM chunk.
         endAudioCapture()
+        mic.stop()
         listening = false
         overlay.model.setMicLevel(0)
     }
@@ -1657,14 +1663,8 @@ final class AppState: ObservableObject {
     }
 
     func stopListening() {
-        guard listening, !live else { return }
-        closeTalkMicrophone()
-        if talkPause.speaking {
-            session?.endAudio(continuous: true)
-            showTalkSubmission()
-        } else if overlay.model.state == .listening {
-            overlay.model.set(state: .idle)
-        }
+        guard listening || live else { return }
+        stop()
     }
 
     // MARK: - Companion: microphone, answer, memory

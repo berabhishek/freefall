@@ -359,6 +359,7 @@ public enum NackScope: String, Codable, Sendable {
 }
 
 public struct InputNack: Codable, Equatable, Sendable {
+    public var stop_id: String?
     public var scope: NackScope
     public var cmd_ids: [String]
     public var released: [String]
@@ -481,6 +482,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
 // MARK: - Typed payloads (brain -> client)
 
 public struct SessionCreated: Codable, Equatable, Sendable {
+    public var stop_ack: Bool? = nil
     public var routines: Bool? = nil
     public var session: String
     public var brain: String?
@@ -505,6 +507,7 @@ public enum AgentLabel: String, Codable, CaseIterable, Sendable {
 }
 
 public struct LabelUpdated: Codable, Equatable, Sendable {
+    public var stop_id: String?
     public var label: String
     public var detail: String?
     public init(label: String, detail: String? = nil) {
