@@ -26,3 +26,26 @@ import Testing
         #expect(known.contains(choice.value), "\(choice.value) is not in BrainLaunch.providers")
     }
 }
+
+@MainActor
+@Test func manualOpenAIEndpointIsSavedAndUsedForKeyChecks() {
+    let state = onboardingState()
+    var changes = 0
+    state.applyBrainSettings = { changes += 1 }
+    let original = state.brainBaseURL(vendor: "openai")
+    let base = "http://127.0.0.1:8080/v1/"
+    state.setOpenAIBaseURL(base)
+    let restored = AppState(store: state.defaults)
+    let url = restored.brainBaseURL(vendor: "openai")
+    #expect(url == base)
+    guard case .send(let request, true) = KeyCheck.plan(provider: "OpenAI", key: "test", baseURL: url)
+    else { Issue.record("Expected custom endpoint check"); return }
+    #expect(request.url?.absoluteString == base + "models")
+    for invalid in ["bad", "https://user:pass@example.org", "https://example.org/?key=secret", "https://example.org#fragment"] {
+        state.setOpenAIBaseURL(invalid)
+        #expect(state.openAIBaseURL == base)
+    }
+    state.setOpenAIBaseURL("")
+    #expect(state.brainBaseURL(vendor: "openai") == original)
+    #expect(changes == 2)
+}
