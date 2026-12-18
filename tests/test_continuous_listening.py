@@ -2,6 +2,8 @@ import asyncio
 import json
 from unittest.mock import AsyncMock
 
+import pytest
+
 from freefall.config import Config
 from freefall.server.session import HEADER, Session
 
@@ -92,5 +94,22 @@ def test_two_clips_over_websocket_while_first_command_waits(monkeypatch):
             await until(ws, "task.updated", title="second request")
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
             await until(ws, "task.updated", title="second request", state="done")
+
+    asyncio.run(run())
+
+
+def test_invalid_clip_ids_never_queue_audio_or_fallback_text():
+    async def run():
+        session = Session(Config(stt="fake"))
+        try:
+            for invalid in (None, 1, "", "x" * 65):
+                await session.receive(HEADER.pack(2, 0, 1) + b"\x00\x20" * 80)
+                for event in ("input.audio.end", "input.text.append"):
+                    data = {"clip_id": invalid, "spoken": True, "text": "next"}
+                    with pytest.raises(ValueError, match="invalid clip id"):
+                        await session.receive(json.dumps({"type": event, "data": data}))
+                assert not session.audio and not session.recordings and not session.spoken_requests
+        finally:
+            await session.close()
 
     asyncio.run(run())
