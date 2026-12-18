@@ -277,7 +277,7 @@ freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai
 
 For a gateway that supports the OpenAI Responses API, go to **Configure manually > OpenAI** in onboarding. Enter the API base URL (for example, `https://gateway.example/v1`) and click **Apply**. Only choose a trusted server. Key checks and OpenAI requests from the brain Freefall starts will use this address, including any saved OpenAI key. Clear the field and click **Apply** to use the environment, config file or OpenAI default again.
 
-**Settings > Appearance > Keep text beside the pointer** keeps the latest transcript or reply beside your mouse even when the command box is minimized or hidden. Press **Esc** to clear the text. In **Settings > Appearance** or **Shortcuts**, you can assign another key that also dismisses the text. The active app still receives that key. Turn the setting off to return to the buddy’s usual speech bubbles.
+**Settings > Appearance > Keep text beside the pointer** keeps the latest transcript or reply beside your mouse even when the command box is minimized or hidden. Press **Esc** to clear the text. Turn the setting off to return to the buddy’s usual speech bubbles.
 
 For a command box with just the microphone and text field, enable **Settings > Appearance > Minimal View**. Right-click the menu-bar icon and choose **Settings**, or press **⌘,** while Freefall is focused, to change it back.
 
