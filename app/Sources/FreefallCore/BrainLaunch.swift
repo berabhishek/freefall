@@ -413,7 +413,10 @@ public enum BrainLaunch {
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
                                exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--app-provider", providerSpec]
+        // An Azure deployment belongs to the selected resource. A configured
+        // deployment from another profile cannot be used on this host.
+        let flag = providerSpec.hasPrefix("azure:") ? "--provider" : "--app-provider"
+        let serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), flag, providerSpec]
             + extraArguments
         return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
                                  exists: exists)

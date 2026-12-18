@@ -203,6 +203,15 @@ import Testing
 
     }
 
+    @Test func azureDeploymentIsExplicitForEachResource() throws {
+        for spec in ["azure:work", "azure:personal"] {
+            let c = try BrainLaunch.command(install: .init(python: "/x/py", root: "/x"), bundlePath: app, uvCandidates: [],
+                                            host: "127.0.0.1", port: 1, providerSpec: spec,
+                                            exists: { $0 == "/x/py" })
+            #expect(Array(c.arguments.suffix(2)) == ["--provider", spec])
+        }
+    }
+
     @Test func passesTheSpeechToTextChoice() throws {
         let c = try BrainLaunch.command(install: .init(python: "/x/py", root: "/x"), bundlePath: app, uvCandidates: [],
                                         host: "127.0.0.1", port: 1, providerSpec: "fake:demo",
