@@ -213,7 +213,8 @@ mod tests {
     #[test]
     fn prompt_keeps_tasks_literal_and_exits_on_quit_or_eof() {
         for end in ["", "/quit\nignored\n"] {
-            let input = format!("\nfirst\n\"a & b\" | --mode drive\n{end}");
+            let long = "x".repeat(4096);
+            let input = format!("\n   \r\n{long}\r\nC:\\tasks\\\r\n\"\r\nfirst\n\"a & b\" | --mode drive\n{end}");
             let mut tasks = Vec::new();
             let mut output = Vec::new();
             let mut data = input.as_bytes();
@@ -226,7 +227,10 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(tasks, ["first", "\"a & b\" | --mode drive"]);
+            assert_eq!(
+                tasks,
+                [long.as_str(), "C:\\tasks\\", "\"", "first", "\"a & b\" | --mode drive"]
+            );
             assert!(String::from_utf8(output).unwrap().contains("task failed"));
         }
     }
