@@ -113,3 +113,21 @@ def test_invalid_clip_ids_never_queue_audio_or_fallback_text():
             await session.close()
 
     asyncio.run(run())
+
+
+def test_busy_rejection_identifies_the_clip_to_discard():
+    async def run():
+        session = Session(Config(stt="fake"))
+        session.emit = AsyncMock()
+        session.transcription = asyncio.create_task(asyncio.Event().wait())
+        try:
+            for seq in range(2, 7):
+                await submit(session, seq)
+            session.emit.assert_awaited_with(
+                "error", code="audio_busy", message="Still transcribing, try again", clip_id="6"
+            )
+            assert [item[2] for item in session.recordings] == ["2", "3", "4", "5"]
+        finally:
+            await session.close()
+
+    asyncio.run(run())

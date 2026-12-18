@@ -522,9 +522,9 @@ public final class ClientSession {
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
     }
 
-    /// Keep the active clip and up to five completed clips for on-device
-    /// fallback (one in recognition and four queued). The mic and the main
-    /// thread share this buffer.
+    /// Keep the five accepted clips (one in recognition and four queued)
+    /// plus one awaiting a possible audio_busy rejection. The mic and the
+    /// main thread share this buffer.
     final class TalkAudio: @unchecked Sendable {
         private let lock = NSLock()
         private var pcm = Data()
@@ -536,7 +536,7 @@ public final class ClientSession {
             lock.withLock {
                 if let id, keeping, !pcm.isEmpty {
                     clips.append((id, pcm, pointer))
-                    if clips.count > 5 { clips.removeFirst() }
+                    if clips.count > 6 { clips.removeFirst() }
                     pcm = Data()
                 }
                 keeping = false
@@ -1008,6 +1008,7 @@ public final class ClientSession {
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:
             if let e = try? env.payload(ErrorEvent.self) {
+                if e.code == "audio_busy", let id = e.clip_id { _ = talk.takeClip(id) }
                 if e.code == "audio", e.speech_fallback == true, config.onDeviceSpeech != nil {
                     let clip = e.clip_id.flatMap { talk.takeClip($0) }
                     let pcm = e.clip_id == nil ? talk.take() : clip?.1 ?? Data()

@@ -829,7 +829,8 @@ class Session:
                 busy = self.transcription and not self.transcription.done()
                 if busy and (not clip_id or len(self.recordings) >= 4):
                     self.drop_audio()
-                    await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                    extra = {"clip_id": clip_id} if clip_id else {}
+                    await self.emit("error", code="audio_busy", message="Still transcribing, try again", **extra)
                     return
                 if not self.audio:
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
