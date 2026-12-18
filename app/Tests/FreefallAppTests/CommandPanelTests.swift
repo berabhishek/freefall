@@ -77,6 +77,8 @@ import Testing
     #expect(!panel.hidesOnDeactivate)
     _ = delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true)
     #expect(delegate.commandPanel === panel)
-    panel.performClose(nil)
+    // Dispatching performClose can end the AppKit test process before other tests finish.
+    #expect(panel.delegate === delegate)
+    #expect(!delegate.windowShouldClose(panel))
     #expect(quit)
 }
