@@ -362,7 +362,13 @@ struct SettingsView: View {
         }
         if let note = state.shortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
         if state.companion.talk != .defaultTalk {
-            Button("Restore ⌃Space") { state.companion.talk = .defaultTalk }.buttonStyle(LinkButton())
+            Button("Restore ⌃Space") { state.companion.restoreTalk() }
+                .buttonStyle(LinkButton())
+                .disabled(!state.companion.canRestoreTalk)
+            if !state.companion.canRestoreTalk {
+                Text("Change the Open or Stop shortcut in Shortcuts before restoring ⌃Space.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
         }
     }
 
