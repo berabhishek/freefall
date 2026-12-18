@@ -202,15 +202,6 @@ final class AppState: ObservableObject {
         }
     }
     @Published var minimalView: Bool { didSet { defaults.set(minimalView, forKey: "minimalView") } }
-    @Published var dismissPointerShortcut: Shortcut? {
-        didSet { defaults.set(dismissPointerShortcut.flatMap { try? JSONEncoder().encode($0) }, forKey: "dismissPointerShortcut") }
-    }
-
-    func dismissPointerText(for shortcut: Shortcut) {
-        guard shortcut.keyCode == Shortcut.escapeKeyCode || shortcut == dismissPointerShortcut else { return }
-        overlay.model.bubble = nil
-    }
-
     @Published var pinTextToPointer: Bool {
         didSet {
             defaults.set(pinTextToPointer, forKey: "pinTextToPointer")
@@ -562,7 +553,6 @@ final class AppState: ObservableObject {
         minimalView = d.bool(forKey: "minimalView")
         let buddyEnabled = d.object(forKey: "showBuddy") as? Bool ?? true
         showBuddy = buddyEnabled
-        dismissPointerShortcut = d.data(forKey: "dismissPointerShortcut").flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
         pinTextToPointer = d.object(forKey: "pinTextToPointer") as? Bool ?? buddyEnabled
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5

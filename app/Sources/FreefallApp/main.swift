@@ -38,7 +38,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
-    private var pointerKeyMonitors: [Any] = []
     /// The primary window after onboarding.
     var commandPanel: NSPanel?
     private var microphoneObserver: AnyCancellable?
@@ -103,17 +102,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.overlay.model.visible = state.showBuddy
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
-        // Observe without consuming normal typing or relying on a connected session.
-        let dismiss: (NSEvent) -> Void = { [weak self] event in
-            guard let self, self.state.overlay.model.bubble != nil, !event.isARepeat,
-                  !InjectedInput.isOurs(event.cgEvent) else { return }
-            let modifiers = Shortcut.modifiers(fromFlags: UInt64(event.modifierFlags.rawValue))
-            self.state.dismissPointerText(for: Shortcut(keyCode: event.keyCode, modifiers: modifiers))
-        }
-        pointerKeyMonitors = [
-            NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in dismiss(event); return event },
-            NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: dismiss),
-        ].compactMap { $0 }
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening)
             .sink { [weak self] _ in
@@ -323,7 +311,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) {
-        pointerKeyMonitors.forEach(NSEvent.removeMonitor)
         state.session?.close()
         state.cancelChatGPTSignIn?()  // a `codex login` still waiting stops with the app
         state.brain.stop()  // only stops a brain this app started

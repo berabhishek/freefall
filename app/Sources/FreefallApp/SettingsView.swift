@@ -144,8 +144,6 @@ struct SettingsView: View {
                             .font(T.callout).foregroundStyle(P.ink2)
                     }
                 }
-                dismissShortcut
-                Text("The extra key still works in the active app.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Command box")) {
                 Toggle(isOn: $state.minimalView) {
@@ -394,7 +392,7 @@ struct SettingsView: View {
 
     @ViewBuilder var talkShortcut: some View {
         LabeledContent("Toggle listening") {
-            ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open, state.dismissPointerShortcut],
+            ShortcutRecorder(current: state.companion.talk, others: [state.companion.stop, state.companion.open],
                              clearable: false) { s in
                 if let s { state.companion.talk = s }
             }
@@ -405,30 +403,20 @@ struct SettingsView: View {
         }
     }
 
-    private var dismissShortcut: some View {
-        LabeledContent("Also dismiss pointer text with") {
-            ShortcutRecorder(current: state.dismissPointerShortcut,
-                             others: [state.companion.talk, state.companion.stop, state.companion.open],
-                             clearable: true, passThrough: true) { state.dismissPointerShortcut = $0 }
-        }
-    }
-
     var shortcuts: some View {
         paneForm {
             Section(header: FormHeader("Keys")) {
                 talkShortcut
                 LabeledContent("Open the command box") {
-                    ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop, state.dismissPointerShortcut],
+                    ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
                                      clearable: true) { s in
                         state.companion.open = s
                     }
                 }
                 if let note = state.openShortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
-                LabeledContent("Dismiss pointer text") { Keycap(text: "Esc") }
-                dismissShortcut
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
                 LabeledContent("Also stop with") {
-                    ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open, state.dismissPointerShortcut],
+                    ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open],
                                      clearable: true) { s in
                         state.companion.stop = s
                     }
