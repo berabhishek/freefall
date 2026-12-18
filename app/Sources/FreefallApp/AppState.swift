@@ -152,8 +152,19 @@ final class AppState: ObservableObject {
         }
     }
     @Published private(set) var openAIBaseURL: String?
+    @Published private(set) var azureProfiles: [AzureProfile]
+    @Published private(set) var activeAzureProfileID: String
+    var activeAzureProfile: AzureProfile { azureProfiles.first { $0.id == activeAzureProfileID } ?? azureProfiles[0] }
+    var azureBaseURL: String? { activeAzureProfile.endpoint }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String {
+        willSet {
+            // Preserve the previous model before a picker replaces it, including
+            // the single model saved by older versions.
+            if newValue != provider, provider != "Azure", !model.isEmpty {
+                defaults.set(model, forKey: "model.\(provider)")
+            }
+        }
         didSet {
             defaults.set(provider, forKey: "provider")
             if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
@@ -162,6 +173,7 @@ final class AppState: ObservableObject {
     @Published var model: String {
         didSet {
             defaults.set(model, forKey: "model")
+            if provider == "Azure" { updateAzureDeployment(model) }
             if !pickingFirstModel { providerPickedForMe = false }  // a typed model is kept at the next launch too
         }
     }
@@ -187,6 +199,22 @@ final class AppState: ObservableObject {
             }
             defaults.set(countdown, forKey: "countdown")
             session?.confirmCountdown = Double(countdown)
+        }
+    }
+    @Published var minimalView: Bool { didSet { defaults.set(minimalView, forKey: "minimalView") } }
+    @Published var dismissPointerShortcut: Shortcut? {
+        didSet { defaults.set(dismissPointerShortcut.flatMap { try? JSONEncoder().encode($0) }, forKey: "dismissPointerShortcut") }
+    }
+
+    func dismissPointerText(for shortcut: Shortcut) {
+        guard shortcut.keyCode == Shortcut.escapeKeyCode || shortcut == dismissPointerShortcut else { return }
+        overlay.model.bubble = nil
+    }
+
+    @Published var pinTextToPointer: Bool {
+        didSet {
+            defaults.set(pinTextToPointer, forKey: "pinTextToPointer")
+            overlay.model.pinTextToPointer = pinTextToPointer
         }
     }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
@@ -280,7 +308,7 @@ final class AppState: ObservableObject {
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
-    static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
+    static let testReplyText = "Hi, I'm Freefall. Pause after speaking to send your request. Press the talk shortcut again to stop listening."
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
@@ -298,7 +326,13 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
+            if companion.pauseSeconds != oldValue.pauseSeconds {
+                audioWatchLock.lock()
+                talkPause.pauseSeconds = companion.pauseSeconds
+                audioWatchLock.unlock()
+            }
             if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+                talkKeyHeld = false
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
@@ -335,6 +369,7 @@ final class AppState: ObservableObject {
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
+    private var talkKeyHeld = false
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
@@ -347,7 +382,28 @@ final class AppState: ObservableObject {
             brainSettingsChanged()
         }
     }
-    @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
+    @Published private(set) var liveChoice: String?
+    private var activeLiveProvider: String?
+    // Resolve before disclosure and launch, never retry with another company.
+    var liveProvider: String {
+        if let activeLiveProvider { return activeLiveProvider }
+        if let liveChoice { return liveChoice }
+        if autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
+           keyIsSaved("OPENAI_API_KEY"), !keyIsSaved("GEMINI_API_KEY") {
+            return LiveProviders.openAI
+        }
+        return LiveProviders.appDefault
+    }
+
+    func chooseLiveProvider(_ choice: String?) {
+        guard !live, choice != liveChoice else { return }
+        let previous = liveProvider
+        liveChoice = choice.map { LiveProviders.forApp($0) }
+        defaults.set(liveChoice, forKey: "liveProvider")
+        liveDetail = nil
+        if previous != liveProvider { applyBrainSettings() }
+    }
+
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
@@ -435,6 +491,7 @@ final class AppState: ObservableObject {
     private let audioWatchLock = NSLock()
     private var stopAudioWatch: (() -> Void)?
     private var audioGeneration = 0
+    private var talkPause = TalkPause(pauseSeconds: CompanionSettings().pauseSeconds)
     private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
@@ -465,10 +522,15 @@ final class AppState: ObservableObject {
         }
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         openAIBaseURL = d.string(forKey: "openAIBaseURL")
+        let azure = AzureProfile.load(from: d)
+        azureProfiles = azure.profiles
+        activeAzureProfileID = azure.activeID
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         if let saved = d.string(forKey: "provider") {
             provider = saved
-            model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
+            model = saved == "Azure" ? (azure.profiles.first { $0.id == azure.activeID }?.deployment
+                                        ?? BrainLaunch.provider(named: saved).defaultModel)
+                : d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
         } else if Self.existingInstall(d) {
             // An install from before the first-model pick saved the provider
             // only when it changed: its implicit choice was OpenAI. Keep it
@@ -497,7 +559,11 @@ final class AppState: ObservableObject {
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
-        showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
+        minimalView = d.bool(forKey: "minimalView")
+        let buddyEnabled = d.object(forKey: "showBuddy") as? Bool ?? true
+        showBuddy = buddyEnabled
+        dismissPointerShortcut = d.data(forKey: "dismissPointerShortcut").flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
+        pinTextToPointer = d.object(forKey: "pinTextToPointer") as? Bool ?? buddyEnabled
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
@@ -509,7 +575,7 @@ final class AppState: ObservableObject {
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
-        liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
+        liveChoice = d.string(forKey: "liveProvider").map { LiveProviders.forApp($0) }
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
         updateDaily = d.bool(forKey: "updateDailyCheck")  // off unless turned on
         voiceLocal = d.bool(forKey: "voiceLocal")
@@ -532,6 +598,7 @@ final class AppState: ObservableObject {
             d.removeObject(forKey: "disclosureAccepted")
         }
         if talkMoved { talkMovedNote = SystemShortcuts.movedNote() }
+        overlay.model.pinTextToPointer = pinTextToPointer
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
@@ -552,7 +619,19 @@ final class AppState: ObservableObject {
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
     var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
-    var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
+    var brainArguments: [String] {
+        var args = BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments
+        if !firstLook, provider == "Azure", let deployment = activeAzureProfile.transcription,
+           !deployment.isEmpty, AzureProfile.validTranscription(deployment) {
+            if !args.contains("--stt") { args += ["--stt", "azure:" + deployment] }
+            // A shared Azure profile should not silently use a saved OpenAI key
+            // for the default Decisions API. Honor an explicit checker choice.
+            if Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText) == nil {
+                args += ["--decider", "structured:" + providerSpec]
+            }
+        }
+        return args
+    }
 
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
@@ -582,7 +661,7 @@ final class AppState: ObservableObject {
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
     /// safety check), and whoever the connected brain reported it uses.
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? liveProvider : nil,
                               openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
                               voiceLocal: voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
@@ -613,7 +692,10 @@ final class AppState: ObservableObject {
     /// check sends the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
         if vendor == "openai", let openAIBaseURL { return openAIBaseURL }
-        return Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if vendor == "azure", let azureBaseURL { return azureBaseURL }
+        let fallback = Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
+        if vendor == "azure", let fallback { return Self.normalizedAzureEndpoint(fallback) }
+        return fallback
     }
 
     // An empty override restores the environment/config file, then OpenAI's default.
@@ -634,6 +716,97 @@ final class AppState: ObservableObject {
         openAIBaseURL = override
         defaults.set(override, forKey: "openAIBaseURL")
         applyBrainSettings()
+    }
+
+    // Azure accepts either the resource URL or the v1 Responses API base URL.
+    static func normalizedAzureEndpoint(_ value: String) -> String? {
+        guard !value.isEmpty, validEndpoint(value), var url = URLComponents(string: value) else { return nil }
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.isEmpty { url.path = "/openai/v1" }
+        else if path == "openai/v1" || path.hasSuffix("/openai/v1") { url.path = "/" + path }
+        else { return nil }
+        return url.string
+    }
+
+    func setAzureBaseURL(_ value: String) {
+        let override = Self.normalizedAzureEndpoint(value)
+        guard value.isEmpty || override != nil, override != azureBaseURL else { return }
+        if let index = azureProfiles.firstIndex(where: { $0.id == activeAzureProfileID }) {
+            azureProfiles[index].endpoint = override
+            saveAzureProfiles()
+        }
+        applyBrainSettings()
+    }
+
+    func modelForProvider(_ name: String) -> String {
+        if name == "Azure" { return activeAzureProfile.deployment }
+        return defaults.string(forKey: "model.\(name)") ?? ModelChoice.preselectedModel(provider: name)
+    }
+
+    private func saveAzureProfiles() {
+        AzureProfile.save(azureProfiles, activeID: activeAzureProfileID, to: defaults)
+    }
+
+    private func updateAzureDeployment(_ deployment: String) {
+        guard let index = azureProfiles.firstIndex(where: { $0.id == activeAzureProfileID }),
+              azureProfiles[index].deployment != deployment else { return }
+        azureProfiles[index].deployment = deployment
+        saveAzureProfiles()
+    }
+
+    /// The logical provider key name only becomes a physical Keychain account at the app boundary.
+    func keychainAccount(for account: String) -> String {
+        account == AzureProfile.keyEnvironment ? activeAzureProfile.keyAccount : account
+    }
+
+    func providerKeyIsSaved(_ account: String) -> Bool { keyIsSaved(keychainAccount(for: account)) }
+
+    func selectAzureProfile(_ id: String) {
+        guard let profile = azureProfiles.first(where: { $0.id == id }),
+              id != activeAzureProfileID || provider != "Azure" else { return }
+        activeAzureProfileID = id
+        provider = "Azure"
+        model = profile.deployment
+        saveAzureProfiles()
+        applyBrainSettings()
+    }
+
+    /// Save credentials first, then persist metadata and activate the complete configuration.
+    @discardableResult
+    func saveAzureProfile(id: String?, name: String, endpoint: String, deployment: String, key: String,
+                          transcription: String = "", persistKey: (String, String) -> Bool = { KeychainStore.save($0, account: $1) }) -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let deployment = deployment.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let transcription = transcription.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard AzureProfile.validTranscription(transcription), !name.isEmpty, !deployment.isEmpty, let base = Self.normalizedAzureEndpoint(endpoint.trimmingCharacters(in: .whitespacesAndNewlines)),
+              !azureProfiles.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return false }
+        if let id, !azureProfiles.contains(where: { $0.id == id }) { return false }
+        let profile = AzureProfile(id: id ?? UUID().uuidString, name: name, endpoint: base, deployment: deployment,
+                                   transcription: transcription.isEmpty ? nil : transcription)
+        if !key.isEmpty, !persistKey(key, profile.keyAccount) { return false }
+        if let index = azureProfiles.firstIndex(where: { $0.id == profile.id }) { azureProfiles[index] = profile }
+        else { azureProfiles.append(profile) }
+        activeAzureProfileID = profile.id
+        provider = "Azure"
+        model = profile.deployment
+        saveAzureProfiles()
+        Self.keyPresence.clear()
+        applyBrainSettings()
+        return true
+    }
+
+    @discardableResult
+    func removeAzureProfile(_ id: String, removeKey: (String) -> Bool = { account in
+        !KeychainStore.has(account: account) || KeychainStore.delete(account: account)
+    }) -> Bool {
+        guard azureProfiles.count > 1, let profile = azureProfiles.first(where: { $0.id == id }),
+              removeKey(profile.keyAccount) else { return false }
+        azureProfiles.removeAll { $0.id == id }
+        Self.keyPresence.clear()
+        if activeAzureProfileID == id { selectAzureProfile(azureProfiles[0].id) }
+        else { saveAzureProfiles() }
+        return true
     }
 
     /// Who receives per-app notes (the planner only), named like the disclosure.
@@ -706,14 +879,14 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: liveProvider)
     }
 
     /// What to say when the app uses a brain it did not start.
     var externalBrainNote: String {
         let account = BrainLaunch.provider(named: provider).keyAccount
         return BrainLaunch.externalBrainNote(brainURL: brainURL, provider: provider,
-                                             keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
+                                             keySaved: account.map { KeychainStore.has(account: keychainAccount(for: $0)) } ?? false)
     }
 
     /// Checks this app's own permissions for a request, records what it found
@@ -738,7 +911,7 @@ final class AppState: ObservableObject {
     /// Writes the status file `freefall-client doctor` reads (no keys, no text).
     func recordStatus(_ permissions: InputReadiness.Permissions? = nil) {
         let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
+        let key = account.map { providerKeyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
         recordReadiness(InputReadiness.Status(checkedAt: Date(), appPath: Bundle.main.bundlePath,
                                               permissions: permissions ?? currentPermissions(), provider: provider,
                                               modelKey: key, talkShortcutProblem: shortcutNote))
@@ -747,7 +920,11 @@ final class AppState: ObservableObject {
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
+        if provider == "Azure", autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
+           Self.normalizedAzureEndpoint(brainBaseURL(vendor: "azure") ?? "") == nil {
+            return "Azure needs an endpoint URL in Settings > Models."
+        }
+        guard let account = p.keyAccount, !KeychainStore.has(account: keychainAccount(for: account)) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
@@ -835,8 +1012,11 @@ final class AppState: ObservableObject {
     lazy var ensureBrain: (String, @escaping (BrainProcess.Outcome) -> Void) -> Void = { [unowned self] url, done in
         let accounts = self.brainAccounts
         let read = self.brainKeys
+        let azureAccount = self.activeAzureProfile.keyAccount
         self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
-                          openAIBaseURL: self.firstLook ? nil : self.openAIBaseURL, keys: { read(accounts) }, done: done)
+                          openAIBaseURL: self.firstLook ? nil : self.openAIBaseURL,
+                          azureBaseURL: self.firstLook ? nil : self.azureBaseURL,
+                          keys: { AzureProfile.brainKeys(accounts: accounts, keyAccount: azureAccount, read: read) }, done: done)
     }
 
     /// No session can open (the brain did not start, for example after a
@@ -850,6 +1030,14 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        // For a running Azure configuration, close the old session immediately.
+        // ensure() serializes launches and compares the selected endpoint, model
+        // and keys, so rapid profile changes cannot reconnect an older selection.
+        if provider == "Azure", onboarded, !firstLook, autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
+           brainIsRunning() || session != nil || status == .connecting {
+            connect()
+            return
+        }
         // Before the consent (a brain left from the first look), never connect:
         // connect() would ask for the disclosure, and accepting it would start
         // a capturing session before the permissions page. Stop the brain; the
@@ -894,12 +1082,13 @@ final class AppState: ObservableObject {
             useDemoModel()
         } else {
             provider = name
-            model = ModelChoice.preselectedModel(provider: name)
+            model = modelForProvider(name)
         }
         applyBrainSettings()
     }
 
     func failPending(_ why: String) {
+        cancelListening()
         pendingText.removeAll()
         if firstLook {
             firstLookState = .failed(why)
@@ -1003,7 +1192,7 @@ final class AppState: ObservableObject {
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
             if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
-                s.startLive(provider: LiveProviders.forApp(self.liveProvider))
+                s.startLive(provider: self.liveProvider)
             } else if self.live {
                 self.endLive(notify: false)
             }
@@ -1022,14 +1211,17 @@ final class AppState: ObservableObject {
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
-            self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            self.receiveLiveState(l)
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
             self?.showAnswer(text)
         }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.onTalkCancelled = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.cancelListening()
+        }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
@@ -1198,6 +1390,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        cancelListening()
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }
@@ -1218,6 +1411,7 @@ final class AppState: ObservableObject {
         audioWatchLock.lock()
         audioGeneration &+= 1
         let gen = audioGeneration
+        talkPause = TalkPause(pauseSeconds: companion.pauseSeconds)
         audioWatch.start(now: audioClock())
         audioWatchLock.unlock()
         mic.onLevel = { [weak self] lv in
@@ -1229,12 +1423,25 @@ final class AppState: ObservableObject {
         mic.onChunk = { [weak self] c in
             guard let self else { return }
             self.audioWatchLock.lock()
-            let current = self.audioGeneration
+            guard self.audioGeneration == gen, !requiresLive || self.live else {
+                self.audioWatchLock.unlock()
+                return
+            }
+            func send(_ chunk: Data) {
+                self.audioSeq &+= 1
+                self.session?.sendAudio(chunk, seq: self.audioSeq)
+            }
+            if requiresLive {
+                send(c)
+            } else if self.talkPause.feed(c, send: send) {
+                self.session?.endAudio(continuous: true)
+                self.session?.beginTalk()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.audioGeneration == gen else { return }
+                    self.showTalkSubmission()
+                }
+            }
             self.audioWatchLock.unlock()
-            guard current == gen else { return }
-            if requiresLive && !self.live { return }
-            self.audioSeq &+= 1
-            self.session?.sendAudio(c, seq: self.audioSeq)
             self.noteAudio(gen, at: self.audioClock())
         }
         stopAudioWatch?()
@@ -1319,11 +1526,35 @@ final class AppState: ObservableObject {
 
     // MARK: - Live
 
+    func receiveLiveState(_ update: LiveState) {
+        guard live else { return }
+        if update.on {
+            liveDetail = update.provider.map {
+                "\($0.split(separator: ":").last ?? "") · \((update.fps ?? 1).formatted()) fps"
+            }
+            return
+        }
+        endLive(notify: false)
+        // Stopping the microphone clears the overlay. Report the reason afterwards.
+        if let reason = update.error, !reason.isEmpty {
+            let notice: CompanionNotice
+            if let vendor = ["Gemini", "OpenAI"].first(where: { reason.localizedCaseInsensitiveContains("no \($0) API key") }) {
+                notice = CompanionNotice(short: "Missing \(vendor) API key",
+                    full: "Save a \(vendor) API key in Settings > Models or change the Live provider in Settings > Voice.")
+            } else {
+                notice = CompanionNotice.error(code: "live", message: reason)
+            }
+            liveDetail = notice.short
+            notify(notice, state: .error)
+        }
+    }
+
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        liveDetail = nil
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
@@ -1347,15 +1578,17 @@ final class AppState: ObservableObject {
             overlay.model.showError("Microphone unavailable")
             return
         }
+        activeLiveProvider = liveProvider
         live = true
         liveDetail = "Starting"
-        if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
+        if let session, status == .connected { session.startLive(provider: liveProvider) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
 
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
+        activeLiveProvider = nil
         liveDetail = nil
         mic.stop()
         endAudioCapture()
@@ -1364,7 +1597,20 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .idle)
     }
 
-    /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
+    // One toggle per physical press, even when macOS repeats key-down.
+    func talkKeyDown() {
+        guard !talkKeyHeld else { return }
+        talkKeyHeld = true
+        toggleListening()
+    }
+
+    func talkKeyUp() { talkKeyHeld = false }
+
+    func toggleListening() {
+        if listening { stopListening() } else { startListening() }
+    }
+
+    /// In Live mode the mic is already open.
     func startListening() {
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
@@ -1389,13 +1635,36 @@ final class AppState: ObservableObject {
         }
     }
 
-    func stopListening() {
-        guard listening, !live else { return }
+    private func closeTalkMicrophone() {
         mic.stop()
         endAudioCapture()
         listening = false
-        session?.endAudio()
-        overlay.model.set(state: .thinking)
+        overlay.model.setMicLevel(0)
+    }
+
+    // Stop and connection failures must not submit a partial recording.
+    private func cancelListening() {
+        guard listening else { return }
+        closeTalkMicrophone()
+        overlay.model.set(state: .idle)
+    }
+
+    private func showTalkSubmission() {
+        // A fast follow-up can arrive during the previous four-second Done badge.
+        if pillShowsMicState || overlay.model.state == .done {
+            overlay.model.set(state: .thinking)
+        }
+    }
+
+    func stopListening() {
+        guard listening, !live else { return }
+        closeTalkMicrophone()
+        if talkPause.speaking {
+            session?.endAudio(continuous: true)
+            showTalkSubmission()
+        } else if overlay.model.state == .listening {
+            overlay.model.set(state: .idle)
+        }
     }
 
     // MARK: - Companion: microphone, answer, memory

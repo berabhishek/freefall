@@ -10,6 +10,8 @@ struct ShortcutRecorder: View {
     /// The other Freefall shortcuts: a new one must differ from each.
     var others: [Shortcut?]
     var clearable: Bool
+    /// A pass-through dismissal key never takes over the typed character.
+    var passThrough = false
     var onSet: (Shortcut?) -> Void
 
     @ViewState private var recording = false
@@ -28,12 +30,17 @@ struct ShortcutRecorder: View {
                     }
                 }
             }
-            if let p = problem ?? current.flatMap({ ShortcutRules.conflict($0, others: others.compactMap { $0 }) }) {
+            if let p = problem ?? current.flatMap(conflict) {
                 Text(p.message).font(T.caption).foregroundStyle(p.blocking ? P.cutaway : P.hold)
                     .multilineTextAlignment(.trailing).frame(maxWidth: 280, alignment: .trailing)
             }
         }
         .onDisappear { stop() }
+    }
+
+    private func conflict(_ key: Shortcut) -> ShortcutRules.Conflict? {
+        if passThrough, !others.contains(key) { return nil }
+        return ShortcutRules.conflict(key, others: others.compactMap { $0 })
     }
 
     func start() {
@@ -45,7 +52,7 @@ struct ShortcutRecorder: View {
                 stop()
                 return nil
             }
-            let c = ShortcutRules.conflict(s, others: others.compactMap { $0 })
+            let c = conflict(s)
             problem = c
             if !(c?.blocking ?? false) { onSet(s) }
             stop()
