@@ -59,29 +59,37 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .toggleStyle(CanopySwitch())
-            // Keep the window name out of the split view's detail toolbar.
-            .navigationTitle("")
+            .navigationTitle("Settings")
         }
         .tint(P.canopy)
         .frame(width: 700, height: 520)
     }
 
-    // A safe-area inset stays pinned while the grouped form scrolls underneath.
-    // Put the heading in the same scroll view as the controls on every pane.
-    private func paneForm<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        Form {
-            Text((pane ?? .general).rawValue)
-                .font(T.title).foregroundStyle(P.ink)
-                .accessibilityAddTraits(.isHeader)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            content()
+    // The first section's header scrolls with the form without adding a card.
+    #if DEBUG
+    var headingFrame: ((Pane, CGRect) -> Void)?
+    #endif
+    private var paneHeading: some View {
+        Text((pane ?? .general).rawValue)
+            .font(T.title).foregroundStyle(P.ink)
+            .accessibilityAddTraits(.isHeader)
+            #if DEBUG
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
+                headingFrame?(pane ?? .general, frame)
+            }
+            #endif
+    }
+
+    @ViewBuilder private func firstHeader(_ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            paneHeading
+            if label != (pane ?? .general).rawValue { FormHeader(label) }
         }
     }
 
     var general: some View {
-        paneForm {
-            Section(header: FormHeader("Behaviour")) {
+        Form {
+            Section(header: firstHeader("Behaviour")) {
                 LabeledContent("Input mode") {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent).frame(width: 320)
                 }
@@ -134,8 +142,8 @@ struct SettingsView: View {
     }
 
     var appearance: some View {
-        paneForm {
-            Section(header: FormHeader("Pointer")) {
+        Form {
+            Section(header: firstHeader("Pointer")) {
                 Toggle(isOn: $state.pinTextToPointer) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Keep text beside the pointer")
@@ -157,7 +165,7 @@ struct SettingsView: View {
     }
 
     var safetySection: some View {
-        Section(header: FormHeader("Safety")) {
+        Section {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Ask before sending, deleting, paying or entering a password")
@@ -184,11 +192,14 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 Text(state.pointerTolerance.note + " Used in Drive and Dry-run.").font(T.callout).foregroundStyle(P.ink2)
             }
+        } header: {
+            if pane == .safety { firstHeader("Safety") }
+            else { FormHeader("Safety") }
         }
     }
 
     var brainSection: some View {
-        Section(header: FormHeader("Brain")) {
+        Section {
             LabeledContent("Brain") {
                 HStack(spacing: 8) {
                     statusDot
@@ -221,6 +232,9 @@ struct SettingsView: View {
             }
             ModelPicksNote(provider: state.provider, model: state.model)
             ChatGPTPlanRow(state: state)
+        } header: {
+            if pane == .models { firstHeader("Brain") }
+            else { FormHeader("Brain") }
         }
     }
 
@@ -243,7 +257,7 @@ struct SettingsView: View {
     @ViewState var keyAccount = "OPENAI_API_KEY"
 
     var models: some View {
-        paneForm {
+        Form {
             brainSection
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
@@ -273,11 +287,11 @@ struct SettingsView: View {
         }
     }
 
-    var safety: some View { paneForm { safetySection } }
+    var safety: some View { Form { safetySection } }
 
     var privacy: some View {
-        paneForm {
-            Section(header: FormHeader("What leaves your Mac")) {
+        Form {
+            Section(header: firstHeader("What leaves your Mac")) {
                 Picker("Share", selection: $state.captureMode) {
                     Text("Whole screen").tag(CaptureMode.screen)
                     Text("Private mode: one app").tag(CaptureMode.app)
@@ -371,8 +385,8 @@ struct SettingsView: View {
     }
 
     var shortcuts: some View {
-        paneForm {
-            Section(header: FormHeader("Keys")) {
+        Form {
+            Section(header: firstHeader("Keys")) {
                 talkShortcut
                 LabeledContent("Open the command box") {
                     ShortcutRecorder(current: state.companion.open, others: [state.companion.talk, state.companion.stop],
@@ -398,8 +412,8 @@ struct SettingsView: View {
     @ViewState var microphoneList: [AudioInputDevice] = []
 
     var voice: some View {
-        paneForm {
-            Section(header: FormHeader("Listening")) {
+        Form {
+            Section(header: firstHeader("Listening")) {
                 talkShortcut
                 Stepper(value: $state.companion.pauseSeconds, in: CompanionSettings.pauseRange, step: 0.5) {
                     LabeledContent("Pause before sending", value: String(format: "%.1f s", state.companion.pauseSeconds))
@@ -617,8 +631,8 @@ struct SettingsView: View {
     }
 
     var about: some View {
-        paneForm {
-            Section {
+        Form {
+            Section(header: paneHeading) {
                 HStack(spacing: 12) {
                     DropMark(size: 36)
                     VStack(alignment: .leading) {
