@@ -157,6 +157,15 @@ class NoModel:
         raise RuntimeError("instant commands never call a model")
 
 
+def _clip_id(data):
+    if "clip_id" not in data:
+        return None
+    value = data["clip_id"]
+    if not isinstance(value, str) or not 1 <= len(value) <= 64:
+        raise ValueError("invalid clip id")
+    return value
+
+
 def _point(value):
     """A client-sent {x, y} in global points, or None."""
     if not isinstance(value, dict):
@@ -813,14 +822,16 @@ class Session:
                         "time. Nothing was sent. Say it in shorter parts, or type it.",
                     )
                     return
-                clip_id = d.get("clip_id")
-                if clip_id is not None and (not isinstance(clip_id, str) or not 1 <= len(clip_id) <= 64):
+                try:
+                    clip_id = _clip_id(d)
+                except ValueError:
                     self.drop_audio()
-                    raise ValueError("invalid clip id")
+                    raise
                 busy = self.transcription and not self.transcription.done()
                 if busy and (not clip_id or len(self.recordings) >= 4):
                     self.drop_audio()
-                    await self.emit("error", code="audio_busy", message="Still transcribing, try again")
+                    extra = {"clip_id": clip_id} if clip_id else {}
+                    await self.emit("error", code="audio_busy", message="Still transcribing, try again", **extra)
                     return
                 if not self.audio:
                     await self.emit("error", code="audio_empty", message="No audio: hold the talk keys")
@@ -849,10 +860,9 @@ class Session:
                     # The app's on-device transcript of the push to talk this
                     # brain could not transcribe (`speech_fallback`): handled
                     # as speech, with the pointer from its input.audio.end.
-                    if d.get("clip_id"):
-                        await self.listen(
-                            b"", transcript=d["text"], clip_id=d["clip_id"], pointer=_point(d.get("pointer"))
-                        )
+                    clip_id = _clip_id(d)
+                    if clip_id:
+                        await self.listen(b"", transcript=d["text"], clip_id=clip_id, pointer=_point(d.get("pointer")))
                     else:
                         await self.heard(d["text"])
                 else:

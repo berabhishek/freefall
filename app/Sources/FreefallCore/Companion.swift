@@ -6,13 +6,22 @@ import Foundation
 public struct CompanionSettings: Codable, Equatable, Sendable {
     public static let pauseRange = 0.5...10.0
     public var pauseSeconds = 1.5
-    /// Toggle listening.
+    public var continuousListening = false
     public var talk = Shortcut.defaultTalk
     /// An extra stop shortcut. Esc twice always stops too and cannot be turned off.
     public var stop: Shortcut?
     /// Opens the command box from any app (default ⇧⌘Space; nil = none). It
     /// is how the box opens when the menu-bar icon hides behind the notch.
     public var open: Shortcut? = Shortcut.defaultOpen
+    public var canRestoreTalk: Bool {
+        open != .defaultTalk && stop != .defaultTalk
+    }
+
+    public mutating func restoreTalk() {
+        guard canRestoreTalk else { return }
+        talk = .defaultTalk
+    }
+
     /// Core Audio device UID of the chosen microphone; nil = system default.
     public var microphoneUID: String?
     /// Remember recent tasks and stated preferences (~/.freefall/memory.json).
@@ -53,10 +62,11 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         if let data = try? JSONEncoder().encode(self) { d.set(data, forKey: Self.defaultsKey) }
     }
 
-    enum CodingKeys: String, CodingKey { case pauseSeconds, talk, stop, open, microphoneUID, memoryEnabled }
+    enum CodingKeys: String, CodingKey { case continuousListening, pauseSeconds, talk, stop, open, microphoneUID, memoryEnabled }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        continuousListening = (try? c.decode(Bool.self, forKey: .continuousListening)) ?? false
         if let seconds = try? c.decode(Double.self, forKey: .pauseSeconds), Self.pauseRange.contains(seconds) {
             pauseSeconds = seconds
         }
@@ -75,6 +85,7 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(continuousListening, forKey: .continuousListening)
         try c.encode(pauseSeconds, forKey: .pauseSeconds)
         try c.encode(talk, forKey: .talk)
         try c.encodeIfPresent(stop, forKey: .stop)

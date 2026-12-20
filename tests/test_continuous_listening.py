@@ -2,6 +2,8 @@ import asyncio
 import json
 from unittest.mock import AsyncMock
 
+import pytest
+
 from freefall.config import Config
 from freefall.server.session import HEADER, Session
 
@@ -113,3 +115,38 @@ def test_escape_acknowledges_after_cancelling_work_and_discarding_partial_audio(
                 assert not session.audio and not session.spoken_requests and not session.recordings
 
     asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_invalid_clip_ids_never_queue_audio_or_fallback_text():
+    async def run():
+        session = Session(Config(stt="fake"))
+        try:
+            for invalid in (None, 1, "", "x" * 65):
+                await session.receive(HEADER.pack(2, 0, 1) + b"\x00\x20" * 80)
+                for event in ("input.audio.end", "input.text.append"):
+                    data = {"clip_id": invalid, "spoken": True, "text": "next"}
+                    with pytest.raises(ValueError, match="invalid clip id"):
+                        await session.receive(json.dumps({"type": event, "data": data}))
+                assert not session.audio and not session.recordings and not session.spoken_requests
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_busy_rejection_identifies_the_clip_to_discard():
+    async def run():
+        session = Session(Config(stt="fake"))
+        session.emit = AsyncMock()
+        session.transcription = asyncio.create_task(asyncio.Event().wait())
+        try:
+            for seq in range(2, 7):
+                await submit(session, seq)
+            session.emit.assert_awaited_with(
+                "error", code="audio_busy", message="Still transcribing, try again", clip_id="6"
+            )
+            assert [item[2] for item in session.recordings] == ["2", "3", "4", "5"]
+        finally:
+            await session.close()
+
+    asyncio.run(run())

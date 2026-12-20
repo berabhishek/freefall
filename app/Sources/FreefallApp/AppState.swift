@@ -299,7 +299,7 @@ final class AppState: ObservableObject {
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
-    static let testReplyText = "Hi, I'm Freefall. Pause after speaking to send your request. Press the talk shortcut again to stop listening."
+    static let testReplyText = "Hi, I'm Freefall. This is how my spoken replies sound."
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
@@ -317,13 +317,16 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
+            if companion.continuousListening != oldValue.continuousListening {
+                stopListening()
+            }
             if companion.pauseSeconds != oldValue.pauseSeconds {
                 audioWatchLock.lock()
                 talkPause.pauseSeconds = companion.pauseSeconds
                 audioWatchLock.unlock()
             }
             if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
-                talkKeyHeld = false
+                talkKeyUp()
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
@@ -363,6 +366,8 @@ final class AppState: ObservableObject {
     private var talkKeyHeld = false
     @Published var listening = false
     @Published var live = false
+    @Published private(set) var liveMicMuted = false
+    var microphoneOpen: Bool { listening || (live && !liveMicMuted) }
     @Published var liveDetail: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
@@ -482,6 +487,7 @@ final class AppState: ObservableObject {
     private let audioWatchLock = NSLock()
     private var stopAudioWatch: (() -> Void)?
     private var audioGeneration = 0
+    private var heldAudioSent = false
     private var talkPause = TalkPause(pauseSeconds: CompanionSettings().pauseSeconds)
     private var audioWarningShowing = false
     static let noAudioWarning = "No microphone audio"
@@ -813,7 +819,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: microphoneOpen)
     }
 
     /// The streaming indicator line, while connected.
@@ -1216,7 +1222,7 @@ final class AppState: ObservableObject {
         }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
-        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
+        s.microphoneOpen = { [weak self] in self.map { $0.microphoneOpen } ?? false }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
@@ -1407,6 +1413,8 @@ final class AppState: ObservableObject {
         audioWatchLock.lock()
         audioGeneration &+= 1
         let gen = audioGeneration
+        let continuous = companion.continuousListening
+        heldAudioSent = false
         talkPause = TalkPause(pauseSeconds: companion.pauseSeconds)
         audioWatch.start(now: audioClock())
         audioWatchLock.unlock()
@@ -1428,6 +1436,9 @@ final class AppState: ObservableObject {
                 self.session?.sendAudio(chunk, seq: self.audioSeq)
             }
             if requiresLive {
+                send(c)
+            } else if !continuous {
+                self.heldAudioSent = true
                 send(c)
             } else if self.talkPause.feed(c, send: send) {
                 self.session?.endAudio(continuous: true)
@@ -1478,7 +1489,7 @@ final class AppState: ObservableObject {
     private func clearAudioWarning() {
         guard audioWarningShowing else { return }
         audioWarningShowing = false
-        if listening || live, pillShowsMicState {
+        if microphoneOpen, pillShowsMicState {
             overlay.model.set(state: .listening)
         }
     }
@@ -1495,7 +1506,7 @@ final class AppState: ObservableObject {
     /// without PCM stops: Live ends, push to talk stops listening. Quiet
     /// audio still delivers PCM, so it stays healthy.
     func checkMicrophoneAudio() {
-        guard listening || live else { return }
+        guard microphoneOpen else { return }
         let now = audioClock()
         audioWatchLock.lock()
         let stalled = audioWatch.check(now: now)
@@ -1549,7 +1560,7 @@ final class AppState: ObservableObject {
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
         if on == live { return }
-        if !on { stop(); return }
+        if !on { wantsLive = false; endLive(notify: true); return }
         liveDetail = nil
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
@@ -1567,13 +1578,7 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
-        mic.deviceID = chosenMicrophone
-        beginAudioCapture(requiresLive: true)
-        do { try mic.start() } catch {
-            endAudioCapture()
-            overlay.model.showError("Microphone unavailable")
-            return
-        }
+        guard startLiveMicrophone() else { return }
         activeLiveProvider = liveProvider
         live = true
         liveDetail = "Starting"
@@ -1581,29 +1586,70 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .listening)
     }
 
+    private func startLiveMicrophone() -> Bool {
+        mic.deviceID = chosenMicrophone
+        beginAudioCapture(requiresLive: true)
+        do { try mic.start() } catch {
+            endAudioCapture()
+            overlay.model.showError("Microphone unavailable")
+            return false
+        }
+        liveMicMuted = false
+        return true
+    }
+
+    // Ending Live also cancels its tools. Muting only stops local capture.
+    func closeMicrophone() {
+        guard live else { stopListening(); return }
+        guard !liveMicMuted else { return }
+        liveMicMuted = true
+        endAudioCapture()
+        mic.stop()
+        overlay.model.setMicLevel(0)
+        if overlay.model.state == .listening { overlay.model.set(state: .idle) }
+    }
+
     func endLive(notify: Bool) {
         guard live else { return }
         live = false
         activeLiveProvider = nil
         liveDetail = nil
-        endAudioCapture()
-        mic.stop()
+        if !liveMicMuted {
+            endAudioCapture()
+            mic.stop()
+        }
+        liveMicMuted = false
         if notify { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
     }
 
-    // One toggle per physical press, even when macOS repeats key-down.
+    func talkHint(_ shortcut: String) -> String {
+        if live { return "Press \(shortcut) to mute or resume the Live microphone" }
+        return companion.continuousListening ? "Press \(shortcut) to start or stop listening" : "Hold \(shortcut) to talk, release to send"
+    }
+
+    // Ignore key repeat in both modes.
     func talkKeyDown() {
         guard !talkKeyHeld else { return }
         talkKeyHeld = true
         toggleListening()
     }
 
-    func talkKeyUp() { talkKeyHeld = false }
+    func talkKeyUp() {
+        guard talkKeyHeld else { return }
+        talkKeyHeld = false
+        if !companion.continuousListening { stopListening() }
+    }
 
     func toggleListening() {
-        if listening || live { stop() } else { startListening() }
+        if microphoneOpen {
+            closeMicrophone()
+        } else if live {
+            if startLiveMicrophone() && pillShowsMicState { overlay.model.set(state: .listening) }
+        } else {
+            startListening()
+        }
     }
 
     /// In Live mode the mic is already open.
@@ -1654,8 +1700,14 @@ final class AppState: ObservableObject {
     }
 
     func stopListening() {
-        guard listening || live else { return }
-        stop()
+        guard listening, !live else { return }
+        closeTalkMicrophone()
+        if heldAudioSent || talkPause.speaking {
+            session?.endAudio(continuous: true)
+            showTalkSubmission()
+        } else if overlay.model.state == .listening {
+            overlay.model.set(state: .idle)
+        }
     }
 
     // MARK: - Companion: microphone, answer, memory

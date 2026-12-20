@@ -139,7 +139,7 @@ private func watchState(_ mic: FakeMic) -> AppState {
 
     state.stopListening()
     #expect(!state.listening && mic.stops == 1)
-    #expect(state.overlay.model.state == .idle)
+    #expect(state.overlay.model.state == .thinking)
 }
 
 @MainActor @Test func shortPressStopsWithoutWarningAndLateCallbackIsIgnored() {
@@ -368,9 +368,39 @@ private func runOverlayErrorReset(_ state: AppState) {
 }
 
 @MainActor
+@Test func holdToTalkWaitsForReleaseAndKeepsTasksRunning() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    #expect(!state.companion.continuousListening)
+    #expect(!(try JSONDecoder().decode(CompanionSettings.self, from: Data("{}".utf8))).continuousListening)
+    state.talkKeyDown()
+    state.talkKeyDown()
+    let initial = session.connection.sentEvents
+    mic.emit(PCMChunker.littleEndian(Array(repeating: 2000, count: 960)))
+    for _ in 0..<60 { mic.emit(Data(count: 1920)) }
+    #expect(state.listening && session.connection.sentEvents == initial)
+    state.pendingText = ["queued"]
+    state.talkKeyUp()
+    #expect(state.pendingText.count == 1)
+    #expect(!state.listening && mic.stops == 1)
+    #expect(session.connection.sentEvents == initial + 1)
+    #expect(!session.stopped)
+    state.companion.continuousListening = true
+    #expect(CompanionSettings.load(from: state.defaults).continuousListening)
+    state.toggleListening()
+    state.companion.continuousListening = false
+    #expect(!state.listening && !session.stopped)
+    #expect(state.pendingText.count == 1)
+    state.stop()
+    #expect(session.stopped && state.pendingText.isEmpty)
+}
+
+@MainActor
 @Test func talkShortcutTogglesOnlyOnDistinctPresses() {
     let mic = FakeMic()
     let state = watchState(mic)
+    state.companion.continuousListening = true
     for cycle in 1...2 {
         state.talkKeyDown()
         state.talkKeyDown()
@@ -380,6 +410,7 @@ private func runOverlayErrorReset(_ state: AppState) {
         state.talkKeyDown()
         state.talkKeyUp()
         #expect(!state.listening && mic.stops == cycle)
+        #expect(state.session?.stopped == false)
         #expect(state.overlay.model.state == .idle)
     }
 }
@@ -388,6 +419,7 @@ private func runOverlayErrorReset(_ state: AppState) {
 @Test func talkShortcutCancelsWhenSessionStops() throws {
     let mic = FakeMic()
     let state = watchState(mic)
+    state.companion.continuousListening = true
     let session = try #require(state.session)
     state.wire(session)
     state.talkKeyDown()
@@ -405,6 +437,7 @@ private func runOverlayErrorReset(_ state: AppState) {
 @MainActor @Test func pausesSendSuccessiveRequestsWithoutClosingTheMic() throws {
     let mic = FakeMic()
     let state = watchState(mic)
+    state.companion.continuousListening = true
     let connection = try #require(state.session?.connection)
     let voice = PCMChunker.littleEndian(Array(repeating: 2000, count: 960))
     let quiet = Data(count: 1920)
@@ -425,7 +458,7 @@ private func runOverlayErrorReset(_ state: AppState) {
     }
     for _ in 0..<200 { mic.emit(quiet) }
     state.stopListening()
-    #expect(connection.sentEvents == initial + 3)  // two submissions and one cancellation
+    #expect(connection.sentEvents == initial + 2)
     #expect(!state.listening && mic.stops == 1)
     state.startListening()
     #expect(state.session?.stopped == false)
@@ -435,14 +468,15 @@ private func runOverlayErrorReset(_ state: AppState) {
     state.pendingText = ["queued"]
     state.talkKeyDown()
     #expect(connection.sentFrames == frames)
-    #expect(connection.sentEvents == initial + 4)
-    #expect(state.session?.stopped == true && state.pendingText.isEmpty)
-    #expect(state.overlay.model.state == .idle)
+    #expect(connection.sentEvents == initial + 3)
+    #expect(state.session?.stopped == false && state.pendingText.count == 1)
+    #expect(state.overlay.model.state == .thinking)
 }
 
 @MainActor @Test func configuredPauseSendsOverBackgroundHumAndRearms() async throws {
     let mic = FakeMic()
     let state = watchState(mic)
+    state.companion.continuousListening = true
     let connection = try #require(state.session?.connection)
     let voice = PCMChunker.littleEndian(Array(repeating: 2000, count: 960))
     let hum = PCMChunker.littleEndian(Array(repeating: 300, count: 960))
@@ -466,7 +500,7 @@ private func runOverlayErrorReset(_ state: AppState) {
         #expect(state.overlay.model.state == .thinking)
     }
     state.stopListening()
-    #expect(connection.sentEvents == initial + 3)  // two submissions and one cancellation
+    #expect(connection.sentEvents == initial + 2)
 }
 
 @MainActor @Test func automaticLiveUsesOnlyAvailableOpenAIKeyAndRespectsExplicitChoice() {
@@ -503,11 +537,12 @@ private func runOverlayErrorReset(_ state: AppState) {
     state.setLive(false)
 }
 
-@MainActor @Test func minimizeStopsAndTalkRestoresFloatingMic() throws {
+@MainActor @Test func minimizeClosesMicAndPreservesTasks() throws {
     _ = NSApplication.shared
     let mic = FakeMic()
     let state = watchState(mic)
     state.onboarded = true
+    state.companion.continuousListening = true
     let delegate = AppDelegate(state: state)
     delegate.openCommandBox()
     let panel = try #require(delegate.commandPanel)
@@ -515,9 +550,10 @@ private func runOverlayErrorReset(_ state: AppState) {
     state.talkKeyDown()
     state.talkKeyUp()
     #expect(state.listening)
+    state.pendingText = ["queued"]
     panel.miniaturize(nil)
     #expect(!state.listening && mic.stops == 1)
-    #expect(state.session?.stopped == true)
+    #expect(state.session?.stopped == false && state.pendingText.count == 1)
     state.talkKeyDown()
     #expect(state.listening && mic.starts == 2)
     #expect(delegate.commandPanel === panel)
@@ -527,12 +563,18 @@ private func runOverlayErrorReset(_ state: AppState) {
     state.stop()
 }
 
-@MainActor @Test func talkKeyAlsoStopsLiveImmediately() {
+@MainActor @Test func mutingLiveKeepsTheSessionAndTasksRunning() throws {
     let mic = FakeMic()
     let state = watchState(mic)
+    let session = try #require(state.session)
     state.setLive(true)
-    #expect(state.live)
+    let initial = session.connection.sentEvents
     state.talkKeyDown()
-    #expect(!state.live && !state.listening && mic.stops == 1)
-    #expect(state.session?.stopped == true)
+    state.talkKeyUp()
+    #expect(state.live && !state.microphoneOpen && mic.stops == 1)
+    #expect(!session.stopped && session.connection.sentEvents == initial)
+    state.toggleListening()
+    #expect(state.live && state.microphoneOpen && mic.starts == 2)
+    state.setLive(false)
+    #expect(!state.live && mic.stops == 2)
 }

@@ -103,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
-            .combineLatest(state.$label, state.$listening)
+            .combineLatest(state.$label, state.$listening, state.$liveMicMuted)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -236,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.styleMask = [.titled, .closable, .miniaturizable]
         p.title = "Freefall"
         p.delegate = self
-        p.onMinimize = { [weak self] in self?.state.stop() }
+        p.onMinimize = { [weak self] in self?.state.closeMicrophone() }
         p.level = .floating
         p.canHide = false
         p.hidesOnDeactivate = false
@@ -270,7 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panelWatch = []
     }
 
-    /// Toggle listening, open the command box, and the optional extra stop
+    /// Talk shortcut, open the command box, and the optional extra stop
     /// shortcut, from Settings. Esc twice is separate (the input tap) and always on.
     func registerShortcuts() {
         hotkey = nil
@@ -329,13 +329,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
             b.title = " " + state.menuBarTitle
-            b.toolTip = "\(state.sendingText). Press \(state.companion.talk.display) to start or stop listening."
+            b.toolTip = "\(state.sendingText). \(state.talkHint(state.companion.talk.display))."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "Freefall: press \(state.companion.talk.display) to start or stop listening. Not sending anything."
+            b.toolTip = "Freefall: \(state.talkHint(state.companion.talk.display)). Not sending anything."
             b.setAccessibilityLabel("Freefall\(word)")
         }
     }
